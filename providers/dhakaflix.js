@@ -143,7 +143,16 @@ function parseListing(html, baseUrl) {
       (ext) => cleanHref.toLowerCase().endsWith(ext)
     );
     const isDir = !isVideo && (cleanHref.endsWith("/") || !/\.[a-z0-9]{2,5}$/i.test(cleanHref));
-    rows.push({ label, href: cleanHref, url, isVideo, isDir });
+    const cells = row.find("td");
+    const size = cells.length > 1 ? cells.eq(cells.length - 1).text().trim() : "";
+    rows.push({
+      label,
+      href: cleanHref,
+      url,
+      isVideo,
+      isDir,
+      size: size || null
+    });
   });
   return rows;
 }
@@ -169,6 +178,136 @@ function safeDecode(value) {
   } catch (error) {
     return value;
   }
+}
+
+// src/_shared/match.js
+function buildStreamObject({
+  fileName,
+  url,
+  title = "",
+  provider = "Provider",
+  headers = null,
+  size = null,
+  runtime = null
+}) {
+  const rawFileName = String(fileName || "");
+  const quality = qualityFrom(rawFileName);
+  const language = parseLanguage(rawFileName);
+  const tags = [];
+  const langCount = language ? language.split(", ").length : 0;
+  const titleLang = langCount > 2 ? "Multi Audio" : language === "Dual Audio" ? "Dual Audio" : language;
+  if (titleLang) tags.push(titleLang);
+  if (/repack/i.test(rawFileName)) tags.push("REPACK");
+  if (/bluray|brrip/i.test(rawFileName)) tags.push("BluRay");
+  if (/web-?dl|webrip|hmax|dsnp|nf/i.test(rawFileName)) tags.push("WEB-DL");
+  if (/x265|hevc/i.test(rawFileName)) tags.push("HEVC");
+  const tagString = tags.length > 0 ? ` [${tags.join(" \u2022 ")}]` : "";
+  const titlePrefix = title ? `${title} \u2022 ` : "";
+  return {
+    name: provider,
+    title: `${titlePrefix}${quality}${tagString}`,
+    description: fileDescription(rawFileName, runtime),
+    url,
+    quality,
+    size: normalizeSize(size),
+    language,
+    codecs: parseCodecs(rawFileName),
+    provider,
+    headers
+  };
+}
+function qualityFrom(rawFileName) {
+  if (/2160p|4k/i.test(rawFileName)) return "2160p";
+  if (/1080p/i.test(rawFileName)) return "1080p";
+  if (/720p/i.test(rawFileName)) return "720p";
+  return "480p";
+}
+function parseLanguage(name) {
+  const lower = String(name || "").toLowerCase();
+  if (/\bdual\b|\bmulti\b/.test(lower)) return "Dual Audio";
+  const abbrev = {
+    eng: "English",
+    hin: "Hindi",
+    tam: "Tamil",
+    tel: "Telugu",
+    mal: "Malayalam",
+    kan: "Kannada",
+    ben: "Bangla",
+    pan: "Punjabi",
+    urd: "Urdu",
+    ara: "Arabic",
+    kor: "Korean",
+    jpn: "Japanese",
+    chi: "Chinese",
+    zho: "Chinese"
+  };
+  const langs = [
+    "hindi",
+    "english",
+    "tamil",
+    "telugu",
+    "bangla",
+    "bengali",
+    "kannada",
+    "malayalam",
+    "punjabi",
+    "arabic",
+    "korean",
+    "japanese",
+    "chinese",
+    "urdu",
+    "sinhala",
+    ...Object.keys(abbrev)
+  ];
+  const map = __spreadValues({
+    bangla: "Bangla",
+    bengali: "Bangla"
+  }, abbrev);
+  const found = [];
+  for (const lang of langs) {
+    if (!new RegExp(`\\b${lang}\\b`, "i").test(lower)) continue;
+    const label = map[lang] || lang[0].toUpperCase() + lang.slice(1);
+    if (!found.includes(label)) found.push(label);
+  }
+  return found.length ? found.join(", ") : null;
+}
+function parseCodecs(name) {
+  const lower = String(name || "").toLowerCase();
+  const codecs = [];
+  if (/\bx264\b|h\.?264|\bavc\b/.test(lower)) codecs.push("H.264");
+  if (/\bx265\b|h\.?265|\bhevc\b/.test(lower)) codecs.push("H.265");
+  if (/\bav1\b/.test(lower)) codecs.push("AV1");
+  if (/\beac3\b/.test(lower)) codecs.push("EAC3");
+  else if (/\bac3\b/.test(lower)) codecs.push("AC3");
+  if (/\baac[\d.]*\b/.test(lower)) codecs.push("AAC");
+  if (/\bdd\+\d|\bddp\d*\b/.test(lower)) codecs.push("DD");
+  if (/\bdts(?:-hd)?\b/.test(lower)) codecs.push("DTS");
+  return codecs;
+}
+function normalizeSize(raw) {
+  const match = String(raw || "").match(/([\d.]+)\s*(B|KB|MB|GB|TB)/i);
+  if (!match) return null;
+  const mult = { B: 1, KB: 1024, MB: 1048576, GB: 1073741824, TB: 1099511627776 };
+  const bytes = parseFloat(match[1]) * mult[match[2].toUpperCase()];
+  if (bytes >= mult.GB) return `${(bytes / mult.GB).toFixed(1)} GB`;
+  if (bytes >= mult.MB) return `${Math.round(bytes / mult.MB)} MB`;
+  if (bytes >= mult.KB) return `${Math.round(bytes / mult.KB)} KB`;
+  return `${Math.round(bytes)} B`;
+}
+function formatRuntime(minutes) {
+  const m = parseInt(minutes, 10);
+  if (!m || m <= 0) return null;
+  const h = Math.floor(m / 60);
+  const r = m % 60;
+  return h ? `${h}h ${r ? `${r}m` : ""}`.trim() : `${r}m`;
+}
+function fileDescription(fileName, runtime) {
+  const details = String(fileName || "").replace(/\.[a-z0-9]{2,5}$/i, "").trim();
+  const parts = [];
+  const rt = formatRuntime(runtime);
+  if (rt) parts.push(rt);
+  if (details) parts.push(details);
+  return parts.length ? parts.join(" \u2022 ") : null;
 }
 
 // src/dhakaflix/extractor.js
@@ -334,7 +473,8 @@ function getTmdbInfo(tmdbId, mediaType = "movie", season, episode) {
           altTitles: yield getAlternativeTitles(data.id, mediaType),
           year: (data.release_date || data.first_air_date || data.air_date || "").split("-")[0],
           originalLanguage: data.original_language || "",
-          overview: data.overview || ""
+          overview: data.overview || "",
+          runtime: data.runtime || data.episode_run_time && data.episode_run_time[0] || data.last_episode_to_air && data.last_episode_to_air.episode_run_time || null
         };
       } catch (error) {
         return null;
@@ -392,6 +532,7 @@ function buildContext(kind, tmdbInfo, extra = {}) {
     keywordSets: titles.map(getKeywords).filter((words) => words.length),
     keywords: getKeywords(tmdbInfo.title),
     year: parseInt(tmdbInfo.year, 10) || null,
+    runtime: tmdbInfo.runtime || null,
     hint: FOREIGN_LANGUAGE_HINTS[tmdbInfo.originalLanguage] || ""
   }, extra);
 }
@@ -423,7 +564,7 @@ function searchMovieCategory(categoryUrl, ctx) {
       budget: { left: CATEGORY_FETCH_BUDGET }
     });
     if (!folder) return [];
-    return extractVideoStreamsFromRows(folder.rows, folder.url, ctx.title);
+    return extractVideoStreamsFromRows(folder.rows, folder.url, ctx.title, ctx.runtime);
   });
 }
 function extractTvStreams(tmdbInfo, seasonNum, episodeNum) {
@@ -699,9 +840,15 @@ function fetchRows(url) {
     }));
   });
 }
-function extractVideoStreamsFromRows(rows, baseUrl, displayTitle) {
+function extractVideoStreamsFromRows(rows, baseUrl, displayTitle, runtime) {
   return rows.filter((row) => row.isVideo).map(
-    (row) => buildStreamObject(row.label, resolveUrl(row, baseUrl), displayTitle)
+    (row) => buildStreamObject2(
+      row.label,
+      resolveUrl(row, baseUrl),
+      displayTitle,
+      row.size,
+      runtime
+    )
   );
 }
 var EPISODE_NOISE = [
@@ -722,7 +869,8 @@ function extractEpisodeStreamsFromRows(rows, baseUrl, ctx) {
   const targetEpisode = parseInt(ctx.episode, 10);
   const videoFiles = rows.filter((row) => row.isVideo).map((row) => ({
     fileName: row.label,
-    url: resolveUrl(row, baseUrl)
+    url: resolveUrl(row, baseUrl),
+    size: row.size || null
   }));
   videoFiles.sort(
     (a, b) => a.fileName.localeCompare(b.fileName, void 0, {
@@ -732,7 +880,7 @@ function extractEpisodeStreamsFromRows(rows, baseUrl, ctx) {
   );
   if (isNaN(targetSeason) && isNaN(targetEpisode)) {
     return videoFiles.map(
-      (file) => buildStreamObject(file.fileName, file.url, ctx.title)
+      (file) => buildStreamObject2(file.fileName, file.url, ctx.title, file.size, ctx.runtime)
     );
   }
   const strongMatches = [];
@@ -760,19 +908,21 @@ function extractEpisodeStreamsFromRows(rows, baseUrl, ctx) {
   const matched = strongMatches.length ? strongMatches : softMatches;
   if (matched.length) {
     return matched.map(
-      (file) => buildStreamObject(file.fileName, file.url, episodeTitle(ctx))
+      (file) => buildStreamObject2(file.fileName, file.url, episodeTitle(ctx), file.size, ctx.runtime)
     );
   }
   if (videoFiles.length > 1 && videoFiles[targetEpisode - 1]) {
     const file = videoFiles[targetEpisode - 1];
-    return [buildStreamObject(file.fileName, file.url, episodeTitle(ctx))];
+    return [buildStreamObject2(file.fileName, file.url, episodeTitle(ctx), file.size, ctx.runtime)];
   }
   if (videoFiles.length === 1) {
     return [
-      buildStreamObject(
+      buildStreamObject2(
         videoFiles[0].fileName,
         videoFiles[0].url,
-        ctx.title
+        ctx.title,
+        videoFiles[0].size,
+        ctx.runtime
       )
     ];
   }
@@ -784,46 +934,16 @@ function episodeTitle(ctx) {
 function resolveUrl(row, baseUrl) {
   return row.href.startsWith("http") ? row.href : new URL(row.href, baseUrl).href;
 }
-function buildStreamObject(rawFileName, videoUrl, displayTitle = "") {
-  let quality = "480p";
-  if (/2160p|4k/i.test(rawFileName)) quality = "2160p";
-  else if (/1080p/i.test(rawFileName)) quality = "1080p";
-  else if (/720p/i.test(rawFileName)) quality = "720p";
-  const tags = [];
-  if (isDualAudio(rawFileName)) tags.push("Dual Audio");
-  if (/repack/i.test(rawFileName)) tags.push("REPACK");
-  if (/bluray|brrip/i.test(rawFileName)) tags.push("BluRay");
-  if (/web-dl|webrip|hmax|dsnp|nf/i.test(rawFileName)) tags.push("WEB-DL");
-  if (/x265|hevc/i.test(rawFileName)) tags.push("HEVC");
-  const tagString = tags.length > 0 ? ` [${tags.join(" \u2022 ")}]` : "";
-  const titlePrefix = displayTitle ? `${displayTitle} \u2022 ` : "";
-  return {
-    name: PROVIDER_NAME,
-    title: `${titlePrefix}${quality}${tagString}`,
+function buildStreamObject2(rawFileName, videoUrl, displayTitle = "", size = null, runtime = null) {
+  return buildStreamObject({
+    fileName: rawFileName,
     url: videoUrl,
-    quality,
-    headers: HEADERS
-  };
-}
-function isDualAudio(text) {
-  if (/dual|multi|dual-audio|multi-audio/i.test(text)) return true;
-  const languages = [
-    "english",
-    "hindi",
-    "bangla",
-    "tamil",
-    "telugu",
-    "dual",
-    "eng",
-    "hin",
-    "tam",
-    "org ddp",
-    "ddp"
-  ];
-  const foundLangs = languages.filter(
-    (lang) => text.toLowerCase().includes(lang)
-  );
-  return foundLangs.length >= 2;
+    title: displayTitle,
+    provider: PROVIDER_NAME,
+    headers: HEADERS,
+    size,
+    runtime
+  });
 }
 function getKeywords(title) {
   return title.toLowerCase().replace(/[^a-z0-9\s]/g, "").split(/\s+/).filter(Boolean);

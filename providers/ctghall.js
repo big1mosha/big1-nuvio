@@ -78,6 +78,85 @@ function sweep(now) {
   }
 }
 
+// src/_shared/match.js
+function parseLanguage(name) {
+  const lower = String(name || "").toLowerCase();
+  if (/\bdual\b|\bmulti\b/.test(lower)) return "Dual Audio";
+  const abbrev = {
+    eng: "English",
+    hin: "Hindi",
+    tam: "Tamil",
+    tel: "Telugu",
+    mal: "Malayalam",
+    kan: "Kannada",
+    ben: "Bangla",
+    pan: "Punjabi",
+    urd: "Urdu",
+    ara: "Arabic",
+    kor: "Korean",
+    jpn: "Japanese",
+    chi: "Chinese",
+    zho: "Chinese"
+  };
+  const langs = [
+    "hindi",
+    "english",
+    "tamil",
+    "telugu",
+    "bangla",
+    "bengali",
+    "kannada",
+    "malayalam",
+    "punjabi",
+    "arabic",
+    "korean",
+    "japanese",
+    "chinese",
+    "urdu",
+    "sinhala",
+    ...Object.keys(abbrev)
+  ];
+  const map = __spreadValues({
+    bangla: "Bangla",
+    bengali: "Bangla"
+  }, abbrev);
+  const found = [];
+  for (const lang of langs) {
+    if (!new RegExp(`\\b${lang}\\b`, "i").test(lower)) continue;
+    const label = map[lang] || lang[0].toUpperCase() + lang.slice(1);
+    if (!found.includes(label)) found.push(label);
+  }
+  return found.length ? found.join(", ") : null;
+}
+function parseCodecs(name) {
+  const lower = String(name || "").toLowerCase();
+  const codecs = [];
+  if (/\bx264\b|h\.?264|\bavc\b/.test(lower)) codecs.push("H.264");
+  if (/\bx265\b|h\.?265|\bhevc\b/.test(lower)) codecs.push("H.265");
+  if (/\bav1\b/.test(lower)) codecs.push("AV1");
+  if (/\beac3\b/.test(lower)) codecs.push("EAC3");
+  else if (/\bac3\b/.test(lower)) codecs.push("AC3");
+  if (/\baac[\d.]*\b/.test(lower)) codecs.push("AAC");
+  if (/\bdd\+\d|\bddp\d*\b/.test(lower)) codecs.push("DD");
+  if (/\bdts(?:-hd)?\b/.test(lower)) codecs.push("DTS");
+  return codecs;
+}
+function formatRuntime(minutes) {
+  const m = parseInt(minutes, 10);
+  if (!m || m <= 0) return null;
+  const h = Math.floor(m / 60);
+  const r = m % 60;
+  return h ? `${h}h ${r ? `${r}m` : ""}`.trim() : `${r}m`;
+}
+function fileDescription(fileName, runtime) {
+  const details = String(fileName || "").replace(/\.[a-z0-9]{2,5}$/i, "").trim();
+  const parts = [];
+  const rt = formatRuntime(runtime);
+  if (rt) parts.push(rt);
+  if (details) parts.push(details);
+  return parts.length ? parts.join(" \u2022 ") : null;
+}
+
 // src/ctghall/extractor.js
 var API = "https://ctghall.com/api";
 var TMDB_API_KEY = "439c478a771f35c05022f9feabcca01c";
@@ -113,7 +192,8 @@ function getTmdbInfo(tmdbId, mediaType) {
           altTitles: yield getAlternativeTitles(data.id, mediaType),
           year: (data.release_date || data.first_air_date || "").split(
             "-"
-          )[0]
+          )[0],
+          runtime: data.runtime || data.episode_run_time && data.episode_run_time[0] || data.last_episode_to_air && data.last_episode_to_air.episode_run_time || null
         };
       } catch (error) {
         return null;
@@ -237,12 +317,18 @@ function extractMovieStreams(info) {
     const streams = [];
     for (const item of items.slice(0, MAX_MOVIE_STREAMS)) {
       const url = yield resolveStreamUrl("movies", item.id);
+      const fileName = (item.file_path || url).split("/").pop();
       const quality = qualityFrom(item.file_path || url);
+      const language = parseLanguage(fileName);
       streams.push({
         name: "CTGHall",
-        title: `${info.title} \u2022 ${quality}`,
+        title: `${info.title} \u2022 ${quality}${language ? ` \u2022 ${language}` : ""}`,
+        description: fileDescription(fileName, info.runtime),
         url,
         quality,
+        language,
+        codecs: parseCodecs(fileName),
+        provider: "CTGHall",
         headers: HEADERS
       });
     }
@@ -269,15 +355,21 @@ function extractTvStreams(info, seasonNum, episodeNum) {
     );
     if (!ep) return [];
     const url = yield resolveStreamUrl("tv_shows", ep.id);
+    const fileName = url.split("/").pop();
     const quality = qualityFrom(url);
+    const language = parseLanguage(fileName);
     const sPad = String(seasonNum).padStart(2, "0");
     const ePad = String(episodeNum).padStart(2, "0");
     return [
       {
         name: "CTGHall",
-        title: `${info.title} S${sPad}E${ePad} \u2022 ${quality}`,
+        title: `${info.title} S${sPad}E${ePad} \u2022 ${quality}${language ? ` \u2022 ${language}` : ""}`,
+        description: fileDescription(fileName, info.runtime),
         url,
         quality,
+        language,
+        codecs: parseCodecs(fileName),
+        provider: "CTGHall",
         headers: HEADERS
       }
     ];

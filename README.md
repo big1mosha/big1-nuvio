@@ -1,17 +1,17 @@
 # big1-nuvio
 
-Nuvio provider repository — stream scrapers for the [Nuvio](https://github.com/yoruix/nuvio-providers) streaming app. Providers run on-device in the app's Hermes JS engine and return playable stream URLs for any TMDB/IMDb id.
+Nuvio provider repository: stream scrapers for the [Nuvio](https://github.com/yoruix/nuvio-providers) app. Providers run on-device in the app's Hermes JS engine and return playable stream URLs for any TMDB/IMDb id.
 
 ## Providers
 
 | ID | Source | Coverage | Notes |
 | --- | --- | --- | --- |
 | `discovery` | `*.discoveryftp.net` CDNs | Movies + TV, all languages | Year-folder movies, category-prioritized TV, scored folder matching |
-| `dhakaflix` | `172.16.50.x` LAN h5ai servers | Movies + TV | **LAN only** — DhakaFlix network required; recursive folder walker, 4 layouts |
+| `dhakaflix` | `172.16.50.x` LAN h5ai servers | Movies + TV | LAN only (DhakaFlix network required); recursive folder walker, 4 layouts |
 | `ctghall` | `ctghall.com` JSON API | Movies + TV | tmdb_id-exact matching, HEAD-resolved stream URLs, multi-rip movies |
-| `fsplus` | `fs.plus.net.bd` h5ai | Movies + TV | South-Asian heavy catalog; `[tmdb-]` tagged show folders = exact matching |
+| `fsplus` | `fs.plus.net.bd` h5ai | Movies + TV | South-Asian heavy catalog; `[tmdb-]` tagged show folders give exact matching |
 
-All providers support `movie` and `tv`, accept TMDB numeric ids **and** IMDb `tt…` ids, and emit multi-quality streams with rich metadata (see below).
+All providers support `movie` and `tv`, accept TMDB numeric ids and IMDb `tt…` ids, and return multiple quality options per title.
 
 ## Install
 
@@ -21,7 +21,7 @@ Add this repository in Nuvio (Settings → Plugins) with the manifest URL:
 https://raw.githubusercontent.com/big1mosha/big1-nuvio/main/manifest.json
 ```
 
-If the app shows a stale version after an update, remove the repo and re-add it — the manifest is cached in-app.
+If the app shows a stale version after an update, remove the repo and re-add it; the app caches the manifest.
 
 ## Stream object
 
@@ -42,21 +42,21 @@ Every stream carries:
 }
 ```
 
-`title` is a multi-line block: provider+quality, filename-derived title (show name auto-prepended for bare episode files), a `📅 year • quality • 🎵 audio • 💾 size` meta line, and a `🎞 container • source • codec` tech line.
+The `title` field is a multi-line block: provider+quality, a title parsed from the filename (the show name is prepended for bare episode files), a `📅 year • quality • 🎵 audio • 💾 size` meta line, and a `🎞 container • source • codec` tech line.
 
 ## Architecture
 
 ```
 src/<provider>/          index.js (getStreams entry) + extractor.js + http.js
 src/_shared/             cache.js, listing.js, match.js, tmdb.js, http.js
-providers/*.js           built bundles — committed, this is what ships
+providers/*.js           built bundles; committed, this is what Nuvio loads
 manifest.json            repo + scraper metadata (bump version on changes)
 tests/                   live-network tests (node --test)
 ```
 
-- `npm run build` — esbuild bundles each `src/<provider>` to `providers/<id>.js` (CJS). `_`-prefixed dirs are shared code, not providers.
-- `npm test` — runs the suite; tests hit real networks (TMDB + live servers), no mocks.
-- **`providers/*.js` must be rebuilt and committed** — it is the deploy artifact.
+- `npm run build`: esbuild bundles each `src/<provider>` to `providers/<id>.js` (CJS). `_`-prefixed dirs are shared code, not providers.
+- `npm test`: runs the suite against live networks (TMDB + the servers themselves), no mocks.
+- `providers/*.js` is the deploy artifact: rebuild and commit it.
 
 ### Shared modules (`src/_shared/`)
 
@@ -70,9 +70,9 @@ tests/                   live-network tests (node --test)
 
 ## Constraints (Hermes runtime)
 
-- No Node built-ins, no `process.env`, no `.env`, no filesystem — everything must be bundled into `providers/*.js`.
-- Only standard `fetch` + `JSON` are guaranteed.
-- The TMDB API key is hardcoded in source (ships in the bundle — unavoidable, low-risk v3 key).
+- No Node built-ins, no `process.env`, no `.env`, no filesystem. Everything must be bundled into `providers/*.js`.
+- Only standard `fetch` and `JSON` are guaranteed.
+- The TMDB API key is hardcoded in source. It ships in the bundle; the v3 key is low risk.
 
 ## Adding a provider
 

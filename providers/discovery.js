@@ -72,12 +72,6 @@ function fetchText(_0) {
     return yield response.text();
   });
 }
-function fetchJson(_0) {
-  return __async(this, arguments, function* (url, options = {}) {
-    const raw = yield fetchText(url, options);
-    return JSON.parse(raw);
-  });
-}
 
 // src/_shared/cache.js
 var TTL = {
@@ -171,40 +165,24 @@ function safeDecode(value) {
   }
 }
 
-// src/discovery/extractor.js
-var TMDB_API_KEY = "439c478a771f35c05022f9feabcca01c";
-var MAX_TITLE_VARIANTS = 20;
-var MOVIE_CATEGORY_URLS = {
-  English: "https://cdn4.discoveryftp.net/Movies/English/",
-  Animation: "https://cdn1.discoveryftp.net/Movies/Animation/",
-  Hindi: "https://cdn1.discoveryftp.net/Movies/Hindi/",
-  Bangla: "https://cdn1.discoveryftp.net/Movies/Bangla/",
-  Tamil: "https://cdn1.discoveryftp.net/Movies/Tamil/",
-  Others: "https://cdn1.discoveryftp.net/Movies/Others/"
+// src/_shared/http.js
+var HEADERS2 = {
+  "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0.0.0 Safari/537.36"
 };
-var TV_CATEGORY_URLS = {
-  Foreign: "https://cdn5.discoveryftp.net/Foreign%20Tv%20Series/",
-  Animation: "https://cdn2.discoveryftp.net/Animation%20Tv%20Series/",
-  Dubbed: "https://cdn2.discoveryftp.net/Dubbed%20Tv%20Series/",
-  Hindi: "https://cdn2.discoveryftp.net/Hindi%20Web%20Series/",
-  Bangla: "https://cdn2.discoveryftp.net/Bangla%20Web%20Series/",
-  Awards: "https://cdn2.discoveryftp.net/Awards%20Tv%20Shows/",
-  Documentary: "https://cdn2.discoveryftp.net/Documentry/"
-};
-function extractStreams(tmdbId, mediaType = "movie", season, episode) {
-  return __async(this, null, function* () {
-    const sNum = season !== void 0 ? season : 1;
-    const eNum = episode !== void 0 ? episode : 1;
-    const tmdbInfo = yield getTmdbInfo(tmdbId, mediaType, sNum, eNum);
-    if (!tmdbInfo || !tmdbInfo.title) {
-      return [];
+function fetchJson(_0) {
+  return __async(this, arguments, function* (url, options = {}) {
+    const response = yield fetch(url, __spreadValues({
+      headers: __spreadValues(__spreadValues({}, HEADERS2), options.headers)
+    }, options));
+    if (!response.ok) {
+      throw new Error(`HTTP error ${response.status} for ${url}`);
     }
-    if (mediaType === "tv") {
-      return extractTvStreams(tmdbInfo, sNum, eNum);
-    }
-    return extractMovieStreams(tmdbInfo);
+    return yield response.json();
   });
 }
+
+// src/_shared/tmdb.js
+var TMDB_API_KEY = "439c478a771f35c05022f9feabcca01c";
 function getTmdbInfo(tmdbId, mediaType = "movie", season, episode) {
   return __async(this, null, function* () {
     const raw = String(tmdbId || "").trim();
@@ -216,6 +194,7 @@ function getTmdbInfo(tmdbId, mediaType = "movie", season, episode) {
         );
         if (!data) return null;
         return {
+          tmdbId: data.id,
           title: data.title || data.name || "",
           altTitles: yield getAlternativeTitles(data.id, mediaType),
           year: (data.release_date || data.first_air_date || data.air_date || "").split("-")[0],
@@ -255,6 +234,28 @@ function getAlternativeTitles(id, mediaType) {
     }
   });
 }
+
+// src/_shared/match.js
+var MAX_TITLE_VARIANTS = 20;
+function getKeywords(title) {
+  return title.toLowerCase().replace(/[^a-z0-9\s]/g, "").split(/\s+/).filter(Boolean);
+}
+function normalizeText(text) {
+  return String(text || "").toLowerCase().replace(/\([^)]*\)/g, " ").replace(/[^a-z0-9]+/g, " ").trim().replace(/\s+/g, " ");
+}
+function extractYears(text) {
+  return [...String(text).matchAll(/(19|20)\d{2}/g)].map(
+    (m) => parseInt(m[0], 10)
+  );
+}
+function textVariants(row) {
+  const raw = `${row.href.toLowerCase()} ${row.label.toLowerCase()}`;
+  return [
+    raw,
+    raw.replace(/[^a-z0-9 ]/g, ""),
+    raw.replace(/['"’‘“”:]/g, "").replace(/[^a-z0-9]+/g, " ")
+  ];
+}
 function buildTitleVariants(primary, alternatives) {
   const seen = /* @__PURE__ */ new Set();
   const variants = [];
@@ -279,82 +280,6 @@ function buildContext(kind, tmdbInfo, extra = {}) {
     keywords: getKeywords(tmdbInfo.title),
     year: parseInt(tmdbInfo.year, 10) || null
   }, extra);
-}
-function extractMovieStreams(tmdbInfo) {
-  return __async(this, null, function* () {
-    const ctx = buildContext("movie", tmdbInfo);
-    let targetYear = ctx.year;
-    if (!targetYear || targetYear <= 2e3) {
-      targetYear = 2e3;
-    }
-    const searchOrder = getMovieCategorySearchOrder(tmdbInfo.originalLanguage);
-    for (const category of searchOrder) {
-      const baseUrl = MOVIE_CATEGORY_URLS[category];
-      if (!baseUrl) continue;
-      const dirRows = yield fetchRows(`${baseUrl}${targetYear}/`);
-      if (!dirRows) continue;
-      const folder = pickFolder(dirRows, ctx);
-      if (!folder) continue;
-      const folderRows = yield fetchRows(folder.url);
-      if (!folderRows) continue;
-      const streams = folderRows.filter((row) => row.isVideo).map(
-        (row) => buildStreamObject(row.label, row.url, tmdbInfo.title)
-      );
-      if (streams.length) return streams;
-    }
-    return [];
-  });
-}
-function extractTvStreams(tmdbInfo, seasonNum, episodeNum) {
-  return __async(this, null, function* () {
-    const sPad = String(seasonNum).padStart(2, "0");
-    const ePad = String(episodeNum).padStart(2, "0");
-    const ctx = buildContext("tv", tmdbInfo, {
-      season: seasonNum,
-      episode: episodeNum,
-      episodeLabel: `S${sPad}E${ePad}`
-    });
-    const searchOrder = getTvCategorySearchOrder(tmdbInfo.originalLanguage);
-    for (const category of searchOrder) {
-      const categoryUrl = TV_CATEGORY_URLS[category];
-      if (!categoryUrl) continue;
-      const categoryRows = yield fetchRows(categoryUrl);
-      if (!categoryRows) continue;
-      const show = pickFolder(categoryRows, ctx);
-      if (!show) continue;
-      const showRows = yield fetchRows(show.url);
-      if (!showRows) continue;
-      const seasonRow = findSeasonRow(showRows, ctx.season);
-      let targetRows = showRows;
-      if (seasonRow) {
-        const seasonRows = yield fetchRows(seasonRow.url);
-        if (seasonRows) targetRows = seasonRows;
-      }
-      const streams = extractEpisodeStreams(targetRows, ctx);
-      if (streams.length) return streams;
-    }
-    return [];
-  });
-}
-function findSeasonRow(rows, seasonNum) {
-  const targetSeason = parseInt(seasonNum, 10);
-  if (isNaN(targetSeason)) return null;
-  const seasonRegex = new RegExp(
-    `season[\\s._-]*0*${targetSeason}\\b|\\bs0*${targetSeason}\\b`,
-    "i"
-  );
-  return rows.find((row) => seasonRegex.test(row.label)) || null;
-}
-function fetchRows(url) {
-  return __async(this, null, function* () {
-    return cached(`rows:${url}`, TTL.listing, () => __async(null, null, function* () {
-      try {
-        return parseListing(yield fetchText(url), url);
-      } catch (error) {
-        return null;
-      }
-    }));
-  });
 }
 function pickFolder(rows, ctx) {
   let best = null;
@@ -402,21 +327,14 @@ function scoreFolder(row, ctx) {
   }
   return score;
 }
-function normalizeText(text) {
-  return String(text || "").toLowerCase().replace(/\([^)]*\)/g, " ").replace(/[^a-z0-9]+/g, " ").trim().replace(/\s+/g, " ");
-}
-function extractYears(text) {
-  return [...String(text).matchAll(/(19|20)\d{2}/g)].map(
-    (m) => parseInt(m[0], 10)
+function findSeasonRow(rows, seasonNum) {
+  const targetSeason = parseInt(seasonNum, 10);
+  if (isNaN(targetSeason)) return null;
+  const seasonRegex = new RegExp(
+    `season[\\s._-]*0*${targetSeason}\\b|\\bs0*${targetSeason}\\b`,
+    "i"
   );
-}
-function textVariants(row) {
-  const raw = `${row.href.toLowerCase()} ${row.label.toLowerCase()}`;
-  return [
-    raw,
-    raw.replace(/[^a-z0-9 ]/g, ""),
-    raw.replace(/['"’‘“”:]/g, "").replace(/[^a-z0-9]+/g, " ")
-  ];
+  return rows.find((row) => seasonRegex.test(row.label)) || null;
 }
 var EPISODE_NOISE = [
   /\[[^\]]*\]/g,
@@ -431,7 +349,7 @@ function denoiseFileName(name) {
     name
   );
 }
-function extractEpisodeStreams(rows, ctx) {
+function extractEpisodeStreams(rows, ctx, providerName, headers) {
   const targetSeason = parseInt(ctx.season, 10);
   const targetEpisode = parseInt(ctx.episode, 10);
   const videoFiles = rows.filter((row) => row.isVideo).map((row) => ({
@@ -446,7 +364,13 @@ function extractEpisodeStreams(rows, ctx) {
   );
   if (isNaN(targetSeason) && isNaN(targetEpisode)) {
     return videoFiles.map(
-      (file) => buildStreamObject(file.fileName, file.url, ctx.title)
+      (file) => buildStreamObject(
+        file.fileName,
+        file.url,
+        ctx.title,
+        providerName,
+        headers
+      )
     );
   }
   const strongMatches = [];
@@ -476,13 +400,25 @@ function extractEpisodeStreams(rows, ctx) {
   const matched = strongMatches.length ? strongMatches : softMatches;
   if (matched.length) {
     return matched.map(
-      (file) => buildStreamObject(file.fileName, file.url, episodeTitle(ctx))
+      (file) => buildStreamObject(
+        file.fileName,
+        file.url,
+        episodeTitle(ctx),
+        providerName,
+        headers
+      )
     );
   }
   if (videoFiles.length > 1 && videoFiles[targetEpisode - 1]) {
     const file = videoFiles[targetEpisode - 1];
     return [
-      buildStreamObject(file.fileName, file.url, episodeTitle(ctx))
+      buildStreamObject(
+        file.fileName,
+        file.url,
+        episodeTitle(ctx),
+        providerName,
+        headers
+      )
     ];
   }
   if (videoFiles.length === 1) {
@@ -490,7 +426,9 @@ function extractEpisodeStreams(rows, ctx) {
       buildStreamObject(
         videoFiles[0].fileName,
         videoFiles[0].url,
-        ctx.title
+        ctx.title,
+        providerName,
+        headers
       )
     ];
   }
@@ -499,10 +437,7 @@ function extractEpisodeStreams(rows, ctx) {
 function episodeTitle(ctx) {
   return ctx.episodeLabel ? `${ctx.title} ${ctx.episodeLabel}` : ctx.title;
 }
-function getKeywords(title) {
-  return title.toLowerCase().replace(/[^a-z0-9\s]/g, "").split(/\s+/).filter(Boolean);
-}
-function buildStreamObject(rawFileName, videoUrl, displayTitle = "") {
+function buildStreamObject(rawFileName, videoUrl, displayTitle = "", providerName = "Provider", headers = null) {
   let quality = "480p";
   if (/2160p|4k/i.test(rawFileName)) quality = "2160p";
   else if (/1080p/i.test(rawFileName)) quality = "1080p";
@@ -511,16 +446,16 @@ function buildStreamObject(rawFileName, videoUrl, displayTitle = "") {
   if (isDualAudio(rawFileName)) tags.push("Dual Audio");
   if (/repack/i.test(rawFileName)) tags.push("REPACK");
   if (/bluray|brrip/i.test(rawFileName)) tags.push("BluRay");
-  if (/web-dl|webrip|hmax|dsnp|nf/i.test(rawFileName)) tags.push("WEB-DL");
+  if (/web-?dl|webrip|hmax|dsnp|nf/i.test(rawFileName)) tags.push("WEB-DL");
   if (/x265|hevc/i.test(rawFileName)) tags.push("HEVC");
   const tagString = tags.length > 0 ? ` [${tags.join(" \u2022 ")}]` : "";
   const titlePrefix = displayTitle ? `${displayTitle} \u2022 ` : "";
   return {
-    name: "DiscoveryProvider",
+    name: providerName,
     title: `${titlePrefix}${quality}${tagString}`,
     url: videoUrl,
     quality,
-    headers: HEADERS
+    headers
   };
 }
 function isDualAudio(text) {
@@ -542,6 +477,118 @@ function isDualAudio(text) {
     (lang) => text.toLowerCase().includes(lang)
   );
   return foundLangs.length >= 2;
+}
+
+// src/discovery/extractor.js
+var PROVIDER_NAME = "DiscoveryProvider";
+var MOVIE_CATEGORY_URLS = {
+  English: "https://cdn4.discoveryftp.net/Movies/English/",
+  Animation: "https://cdn1.discoveryftp.net/Movies/Animation/",
+  Hindi: "https://cdn1.discoveryftp.net/Movies/Hindi/",
+  Bangla: "https://cdn1.discoveryftp.net/Movies/Bangla/",
+  Tamil: "https://cdn1.discoveryftp.net/Movies/Tamil/",
+  Others: "https://cdn1.discoveryftp.net/Movies/Others/"
+};
+var TV_CATEGORY_URLS = {
+  Foreign: "https://cdn5.discoveryftp.net/Foreign%20Tv%20Series/",
+  Animation: "https://cdn2.discoveryftp.net/Animation%20Tv%20Series/",
+  Dubbed: "https://cdn2.discoveryftp.net/Dubbed%20Tv%20Series/",
+  Hindi: "https://cdn2.discoveryftp.net/Hindi%20Web%20Series/",
+  Bangla: "https://cdn2.discoveryftp.net/Bangla%20Web%20Series/",
+  Awards: "https://cdn2.discoveryftp.net/Awards%20Tv%20Shows/",
+  Documentary: "https://cdn2.discoveryftp.net/Documentry/"
+};
+function extractStreams(tmdbId, mediaType = "movie", season, episode) {
+  return __async(this, null, function* () {
+    const sNum = season !== void 0 ? season : 1;
+    const eNum = episode !== void 0 ? episode : 1;
+    const tmdbInfo = yield getTmdbInfo(tmdbId, mediaType, sNum, eNum);
+    if (!tmdbInfo || !tmdbInfo.title) {
+      return [];
+    }
+    if (mediaType === "tv") {
+      return extractTvStreams(tmdbInfo, sNum, eNum);
+    }
+    return extractMovieStreams(tmdbInfo);
+  });
+}
+function extractMovieStreams(tmdbInfo) {
+  return __async(this, null, function* () {
+    const ctx = buildContext("movie", tmdbInfo);
+    let targetYear = ctx.year;
+    if (!targetYear || targetYear <= 2e3) {
+      targetYear = 2e3;
+    }
+    const searchOrder = getMovieCategorySearchOrder(tmdbInfo.originalLanguage);
+    for (const category of searchOrder) {
+      const baseUrl = MOVIE_CATEGORY_URLS[category];
+      if (!baseUrl) continue;
+      const dirRows = yield fetchRows(`${baseUrl}${targetYear}/`);
+      if (!dirRows) continue;
+      const folder = pickFolder(dirRows, ctx);
+      if (!folder) continue;
+      const folderRows = yield fetchRows(folder.url);
+      if (!folderRows) continue;
+      const streams = folderRows.filter((row) => row.isVideo).map(
+        (row) => buildStreamObject(
+          row.label,
+          row.url,
+          tmdbInfo.title,
+          PROVIDER_NAME,
+          HEADERS
+        )
+      );
+      if (streams.length) return streams;
+    }
+    return [];
+  });
+}
+function extractTvStreams(tmdbInfo, seasonNum, episodeNum) {
+  return __async(this, null, function* () {
+    const sPad = String(seasonNum).padStart(2, "0");
+    const ePad = String(episodeNum).padStart(2, "0");
+    const ctx = buildContext("tv", tmdbInfo, {
+      season: seasonNum,
+      episode: episodeNum,
+      episodeLabel: `S${sPad}E${ePad}`
+    });
+    const searchOrder = getTvCategorySearchOrder(tmdbInfo.originalLanguage);
+    for (const category of searchOrder) {
+      const categoryUrl = TV_CATEGORY_URLS[category];
+      if (!categoryUrl) continue;
+      const categoryRows = yield fetchRows(categoryUrl);
+      if (!categoryRows) continue;
+      const show = pickFolder(categoryRows, ctx);
+      if (!show) continue;
+      const showRows = yield fetchRows(show.url);
+      if (!showRows) continue;
+      const seasonRow = findSeasonRow(showRows, ctx.season);
+      let targetRows = showRows;
+      if (seasonRow) {
+        const seasonRows = yield fetchRows(seasonRow.url);
+        if (seasonRows) targetRows = seasonRows;
+      }
+      const streams = extractEpisodeStreams(
+        targetRows,
+        ctx,
+        PROVIDER_NAME,
+        HEADERS
+      );
+      if (streams.length) return streams;
+    }
+    return [];
+  });
+}
+function fetchRows(url) {
+  return __async(this, null, function* () {
+    return cached(`rows:${url}`, TTL.listing, () => __async(null, null, function* () {
+      try {
+        return parseListing(yield fetchText(url), url);
+      } catch (error) {
+        return null;
+      }
+    }));
+  });
 }
 function getMovieCategorySearchOrder(originalLang) {
   const langMap = {

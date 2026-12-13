@@ -1,12 +1,12 @@
 {
   "name": "big1-nuvio",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "scrapers": [
     {
       "id": "discovery",
       "name": "Discovery Provider",
       "description": "A provider to fetch media from discovery ftp",
-      "version": "1.2.0",
+      "version": "1.3.0",
       "author": "Big1Mosha",
       "supportedTypes": ["movie", "tv"],
       "filename": "providers/discovery.js",
@@ -21,7 +21,7 @@
       "id": "dhakaflix",
       "name": "DhakaFlix Provider",
       "description": "A provider to fetch media from the DhakaFlix LAN servers",
-      "version": "1.2.0",
+      "version": "1.3.0",
       "author": "Big1Mosha",
       "supportedTypes": ["movie", "tv"],
       "filename": "providers/dhakaflix.js",
@@ -36,7 +36,7 @@
       "id": "ctghall",
       "name": "CTGHall Provider",
       "description": "A provider to fetch media from ctghall.com",
-      "version": "1.2.0",
+      "version": "1.3.0",
       "author": "Big1Mosha",
       "supportedTypes": ["movie", "tv"],
       "filename": "providers/ctghall.js",
@@ -45,6 +45,21 @@
       "formats": ["mp4", "mkv", "avi", "mov", "webm"],
       "logo": "",
       "contentLanguage": ["en", "hi", "bn", "ta", "ko", "ja", "zh"],
+      "supportsExternalPlayer": true
+    },
+    {
+      "id": "fsplus",
+      "name": "FSPlus Provider",
+      "description": "A provider to fetch media from fs.plus.net.bd",
+      "version": "1.3.0",
+      "author": "Big1Mosha",
+      "supportedTypes": ["movie", "tv"],
+      "filename": "providers/fsplus.js",
+      "enabled": true,
+      "hasSettings": false,
+      "formats": ["mp4", "mkv", "avi", "mov", "webm"],
+      "logo": "",
+      "contentLanguage": ["en", "hi", "bn", "ta", "te", "ml", "kn", "ja", "zh", "ko", "ur"],
       "supportsExternalPlayer": true
     }
   ]

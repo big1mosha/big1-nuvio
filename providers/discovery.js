@@ -471,28 +471,127 @@ function buildStreamObject({
   const rawFileName = String(fileName || "");
   const quality = qualityFrom(rawFileName);
   const language = parseLanguage(rawFileName);
-  const tags = [];
-  const langCount = language ? language.split(", ").length : 0;
-  const titleLang = langCount > 2 ? "Multi Audio" : language === "Dual Audio" ? "Dual Audio" : language;
-  if (titleLang) tags.push(titleLang);
-  if (/repack/i.test(rawFileName)) tags.push("REPACK");
-  if (/bluray|brrip/i.test(rawFileName)) tags.push("BluRay");
-  if (/web-?dl|webrip|hmax|dsnp|nf/i.test(rawFileName)) tags.push("WEB-DL");
-  if (/x265|hevc/i.test(rawFileName)) tags.push("HEVC");
-  const tagString = tags.length > 0 ? ` [${tags.join(" \u2022 ")}]` : "";
-  const titlePrefix = title ? `${title} \u2022 ` : "";
+  const sizeLabel = normalizeSize(size);
   return {
     name: provider,
-    title: `${titlePrefix}${quality}${tagString}`,
+    title: streamTitle({
+      provider,
+      quality,
+      fileName: rawFileName,
+      language,
+      size: sizeLabel,
+      fallback: title
+    }),
     description: fileDescription(rawFileName, runtime),
     url,
     quality,
-    size: normalizeSize(size),
+    size: sizeLabel,
     language,
     codecs: parseCodecs(rawFileName),
     provider,
     headers
   };
+}
+function streamTitle({
+  provider,
+  quality,
+  fileName,
+  language,
+  size,
+  fallback = ""
+}) {
+  const name = String(fileName || "");
+  const lines = [`\u{1F3AC} ${provider} \u2022 ${quality}`];
+  let ft = fileTitleLine(name);
+  if (fallback) {
+    if (!ft) {
+      ft = fallback;
+    } else {
+      const fbWords = fallback.replace(/\s*s\d{1,2}e\d{1,2}\s*$/i, "").toLowerCase().replace(/[^a-z0-9\s]/g, " ").split(/\s+/).filter((w) => w.length > 1);
+      const allMissing = fbWords.length > 0 && fbWords.every(
+        (w) => !new RegExp(`\\b${w}\\b`, "i").test(ft)
+      );
+      if (allMissing) {
+        const prefix = fallback.replace(/\s*s\d{1,2}e\d{1,2}\s*$/i, "").trim();
+        if (prefix) ft = `${prefix} ${ft}`;
+      }
+    }
+  }
+  if (ft) lines.push(ft);
+  const meta = [];
+  const year = extractYears(name)[0];
+  if (year) meta.push(`\u{1F4C5} ${year}`);
+  meta.push(quality);
+  if (language) meta.push(`\u{1F3B5} ${shortLanguage(language)}`);
+  if (size) meta.push(`\u{1F4BE} ${size}`);
+  if (meta.length) lines.push(meta.join(" \u2022 "));
+  const tech = dedupe([
+    containerTag(name),
+    sourceTag(name),
+    ...techTags(name)
+  ]).slice(0, 7);
+  if (tech.length) lines.push(`\u{1F39E} ${tech.join(" \u2022 ")}`);
+  return lines.join("\n");
+}
+function shortLanguage(language) {
+  return language.split(", ").length > 2 ? "Multi Audio" : language;
+}
+function dedupe(list) {
+  const seen = /* @__PURE__ */ new Set();
+  return list.filter((item) => item && !seen.has(item) && seen.add(item));
+}
+function fileTitleLine(fileName) {
+  const raw = String(fileName || "").replace(/\.[a-z0-9]{2,5}$/i, "");
+  if (!raw.trim()) return "";
+  const cleaned = raw.replace(/\[[^\]]*\]/g, " ").replace(/\((?:19|20)\d{2}[^)]*\)/g, " ");
+  const cut = cleaned.search(
+    /\b(?:19|20)\d{2}\b|\d{3,4}p\b|\b4k\b|\bblu-?ray\b|\bweb-?dl\b|\bwebrip\b|\bhdrip\b|\bdvdrip\b|\bhdtv\b|\bhdcam\b|\bcam\b|\bts\b|\bx26[45]\b|\bh26[45]\b|\bhevc\b|\bav1\b|\bremux\b/i
+  );
+  const body = (cut > 0 ? cleaned.slice(0, cut) : cleaned).replace(/[\s._\-+|]+/g, " ").replace(/\s+/g, " ").trim();
+  return body || raw.replace(/[\s._\-+|]+/g, " ").trim();
+}
+function containerTag(fileName) {
+  const ext = String(fileName || "").match(/\.([a-z0-9]{2,5})$/i);
+  return ext ? ext[1].toUpperCase() : null;
+}
+function sourceTag(fileName) {
+  const l = String(fileName || "").toLowerCase();
+  const sources = [
+    [/\bblu-?ray\b|\bbrrip\b/, "BluRay"],
+    [/\bweb-?dl\b/, "WEB-DL"],
+    [/\bwebrip\b/, "WEBRip"],
+    [/\bhdrip\b/, "HDRip"],
+    [/\bdvdrip\b/, "DVDRip"],
+    [/\bremux\b/, "REMUX"],
+    [/\bhdtv\b/, "HDTV"],
+    [/\bhdcam\b|\bcam\b|\bts\b/, "CAM"]
+  ];
+  for (const [re, label] of sources) {
+    if (re.test(l)) return label;
+  }
+  return null;
+}
+function techTags(fileName) {
+  const l = String(fileName || "").toLowerCase();
+  const tags = [];
+  const add = (ok, label) => {
+    if (ok && !tags.includes(label)) tags.push(label);
+  };
+  add(/\bx264\b|h\.?264|\bavc\b/.test(l), "x264");
+  add(/\bx265\b|h\.?265|\bhevc\b/.test(l), "x265");
+  add(/\bav1\b/.test(l), "AV1");
+  add(/\b10[\s._-]?bit\b/.test(l), "10bit");
+  add(/\bhdr10?\+?\b|\bhdr\b/.test(l), "HDR");
+  add(/\bdolby\s*vision\b|\bdovi\b/.test(l), "DV");
+  add(/\batmos\b/.test(l), "Atmos");
+  const audio = l.match(
+    /\b(aac|ac3|eac3|ddp|dd\+\d|dts(?:-?hd)?|truehd|flac|opus|mp3)[\d.]*/g
+  ) || [];
+  for (const track of audio) {
+    const tag = track.toUpperCase().replace(/^DD\+/, "DD+").replace(/^DDP/, "DD");
+    if (!tags.includes(tag)) tags.push(tag);
+  }
+  return tags;
 }
 function qualityFrom(rawFileName) {
   if (/2160p|4k/i.test(rawFileName)) return "2160p";

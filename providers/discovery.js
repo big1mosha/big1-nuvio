@@ -184,12 +184,12 @@ var MOVIE_CATEGORY_URLS = {
 };
 var TV_CATEGORY_URLS = {
   Foreign: "https://cdn5.discoveryftp.net/Foreign%20Tv%20Series/",
-  Animation: "https://cdn5.discoveryftp.net/Animation%20Tv%20Series/",
-  Dubbed: "http://cdn2.discoveryftp.net/Dubbed%20Tv%20Series/",
-  Hindi: "http://cdn2.discoveryftp.net/Hindi%20Web%20Series/",
-  Bangla: "http://cdn2.discoveryftp.net/Bangla%20Web%20Series/",
-  Awards: "http://cdn2.discoveryftp.net/Awards%20Tv%20Shows/",
-  Documentary: "http://cdn2.discoveryftp.net/Documentry/"
+  Animation: "https://cdn2.discoveryftp.net/Animation%20Tv%20Series/",
+  Dubbed: "https://cdn2.discoveryftp.net/Dubbed%20Tv%20Series/",
+  Hindi: "https://cdn2.discoveryftp.net/Hindi%20Web%20Series/",
+  Bangla: "https://cdn2.discoveryftp.net/Bangla%20Web%20Series/",
+  Awards: "https://cdn2.discoveryftp.net/Awards%20Tv%20Shows/",
+  Documentary: "https://cdn2.discoveryftp.net/Documentry/"
 };
 function extractStreams(tmdbId, mediaType = "movie", season, episode) {
   return __async(this, null, function* () {
@@ -560,7 +560,9 @@ function getTvCategorySearchOrder(originalLang) {
     en: ["Foreign", "Animation", "Dubbed"],
     hi: ["Hindi", "Dubbed", "Foreign"],
     bn: ["Bangla", "Dubbed"],
-    ta: ["Foreign", "Dubbed"]
+    ta: ["Foreign", "Dubbed"],
+    ja: ["Animation", "Foreign", "Dubbed"],
+    zh: ["Animation", "Foreign", "Dubbed"]
   };
   const primaryOrder = langMap[originalLang] || ["Foreign", "Dubbed"];
   return [

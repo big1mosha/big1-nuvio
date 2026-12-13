@@ -548,7 +548,9 @@ function getMovieCategorySearchOrder(originalLang) {
     en: ["English", "Animation", "Others"],
     hi: ["Hindi", "Others"],
     bn: ["Bangla", "Others"],
-    ta: ["Tamil", "Others"]
+    ta: ["Tamil", "Others"],
+    ja: ["Animation", "English", "Others"],
+    zh: ["Animation", "English", "Others"]
   };
   const primaryOrder = langMap[originalLang] || ["English", "Others"];
   return [

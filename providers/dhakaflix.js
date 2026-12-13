@@ -79,8 +79,99 @@ function fetchJson(_0) {
   });
 }
 
-// src/dhakaflix/extractor.js
+// src/_shared/cache.js
+var TTL = {
+  tmdb: 24 * 60 * 60 * 1e3,
+  listing: 10 * 60 * 1e3,
+  streams: 5 * 60 * 1e3
+};
+var store = /* @__PURE__ */ new Map();
+var writes = 0;
+function cached(key, ttlMs, producer) {
+  return __async(this, null, function* () {
+    const now = Date.now();
+    const hit = store.get(key);
+    if (hit && hit.expires > now) return hit.value;
+    const value = yield producer();
+    if (value !== null && value !== void 0) {
+      store.set(key, { value, expires: now + ttlMs });
+      if (++writes % 100 === 0) sweep(now);
+    }
+    return value;
+  });
+}
+function sweep(now) {
+  for (const [key, entry] of store) {
+    if (entry.expires <= now) store.delete(key);
+  }
+}
+
+// src/_shared/listing.js
 var import_cheerio_without_node_native = __toESM(require("cheerio-without-node-native"));
+var VIDEO_EXTENSIONS = [
+  ".mp4",
+  ".mkv",
+  ".avi",
+  ".mov",
+  ".webm",
+  ".flv",
+  ".m4v",
+  ".ts",
+  ".wmv"
+];
+function parseListing(html, baseUrl) {
+  const $ = import_cheerio_without_node_native.default.load(html);
+  const rows = [];
+  $("tr").each((_, el) => {
+    const row = $(el);
+    const linkEl = row.find("a[href]").first();
+    const href = linkEl.attr("href") || row.find("td[data-href]").attr("data-href");
+    if (!href || href === "../") return;
+    if ((linkEl.text() || "").includes("Parent Directory")) return;
+    const cleanHref = href.split("?")[0].split("#")[0];
+    const url = cleanHref.startsWith("http") ? cleanHref : new URL(cleanHref, baseUrl).href;
+    if (isAncestorOrSelf(url, baseUrl)) return;
+    let label;
+    try {
+      label = decodeURIComponent(
+        linkEl.text() || cleanHref.split("/").pop()
+      );
+    } catch (error) {
+      label = linkEl.text() || cleanHref;
+    }
+    const isVideo = VIDEO_EXTENSIONS.some(
+      (ext) => cleanHref.toLowerCase().endsWith(ext)
+    );
+    const isDir = !isVideo && (cleanHref.endsWith("/") || !/\.[a-z0-9]{2,5}$/i.test(cleanHref));
+    rows.push({ label, href: cleanHref, url, isVideo, isDir });
+  });
+  return rows;
+}
+function isAncestorOrSelf(url, baseUrl) {
+  if (url === baseUrl) return true;
+  try {
+    const target = new URL(url);
+    const base = new URL(baseUrl);
+    if (target.origin !== base.origin) return false;
+    if (!target.pathname.endsWith("/")) return false;
+    return [base.pathname, safeDecode(base.pathname)].some(
+      (basePath) => [target.pathname, safeDecode(target.pathname)].some(
+        (targetPath) => basePath.startsWith(targetPath)
+      )
+    );
+  } catch (error) {
+    return false;
+  }
+}
+function safeDecode(value) {
+  try {
+    return decodeURIComponent(value);
+  } catch (error) {
+    return value;
+  }
+}
+
+// src/dhakaflix/extractor.js
 var TMDB_API_KEY = "439c478a771f35c05022f9feabcca01c";
 var PROVIDER_NAME = "DhakaFlix";
 var MAX_TITLE_VARIANTS = 20;
@@ -214,17 +305,6 @@ var FOREIGN_LANGUAGE_HINTS = {
   tr: "turkish",
   ur: "pakistani"
 };
-var VIDEO_EXTENSIONS = [
-  ".mp4",
-  ".mkv",
-  ".avi",
-  ".mov",
-  ".webm",
-  ".flv",
-  ".m4v",
-  ".ts",
-  ".wmv"
-];
 function extractStreams(tmdbId, mediaType = "movie", season, episode) {
   return __async(this, null, function* () {
     const sNum = season !== void 0 ? season : 1;
@@ -241,22 +321,25 @@ function extractStreams(tmdbId, mediaType = "movie", season, episode) {
 }
 function getTmdbInfo(tmdbId, mediaType = "movie", season, episode) {
   return __async(this, null, function* () {
-    try {
-      const raw = String(tmdbId || "").trim();
-      const data = isImdbId(raw) ? yield resolveByImdb(raw, mediaType) : yield fetchJson(
-        `https://api.themoviedb.org/3/${mediaType}/${raw}?api_key=${TMDB_API_KEY}`
-      );
-      if (!data) return null;
-      return {
-        title: data.title || data.name || "",
-        altTitles: yield getAlternativeTitles(data.id, mediaType),
-        year: (data.release_date || data.first_air_date || data.air_date || "").split("-")[0],
-        originalLanguage: data.original_language || "",
-        overview: data.overview || ""
-      };
-    } catch (error) {
-      return null;
-    }
+    const raw = String(tmdbId || "").trim();
+    if (!raw) return null;
+    return cached(`tmdb:${mediaType}:${raw}`, TTL.tmdb, () => __async(null, null, function* () {
+      try {
+        const data = isImdbId(raw) ? yield resolveByImdb(raw, mediaType) : yield fetchJson(
+          `https://api.themoviedb.org/3/${mediaType}/${raw}?api_key=${TMDB_API_KEY}`
+        );
+        if (!data) return null;
+        return {
+          title: data.title || data.name || "",
+          altTitles: yield getAlternativeTitles(data.id, mediaType),
+          year: (data.release_date || data.first_air_date || data.air_date || "").split("-")[0],
+          originalLanguage: data.original_language || "",
+          overview: data.overview || ""
+        };
+      } catch (error) {
+        return null;
+      }
+    }));
   });
 }
 function isImdbId(id) {
@@ -607,61 +690,14 @@ function isInBucket(char, bucket) {
 }
 function fetchRows(url) {
   return __async(this, null, function* () {
-    try {
-      const html = yield fetchText(url);
-      return parseRows(html, url);
-    } catch (error) {
-      return null;
-    }
+    return cached(`rows:${url}`, TTL.listing, () => __async(null, null, function* () {
+      try {
+        return parseListing(yield fetchText(url), url);
+      } catch (error) {
+        return null;
+      }
+    }));
   });
-}
-function parseRows(html, baseUrl) {
-  const $ = import_cheerio_without_node_native.default.load(html);
-  const rows = [];
-  $("tr").each((_, el) => {
-    const row = $(el);
-    const linkEl = row.find("a[href]").first();
-    const href = linkEl.attr("href") || row.find("td[data-href]").attr("data-href");
-    if (!href || href.includes("Parent Directory") || href === "../") return;
-    const cleanHref = href.split("?")[0].split("#")[0];
-    const url = cleanHref.startsWith("http") ? cleanHref : new URL(cleanHref, baseUrl).href;
-    if (isAncestorOrSelf(url, baseUrl)) return;
-    let label;
-    try {
-      label = decodeURIComponent(linkEl.text() || cleanHref.split("/").pop());
-    } catch (error) {
-      label = linkEl.text() || cleanHref;
-    }
-    const isVideo = VIDEO_EXTENSIONS.some(
-      (ext) => cleanHref.toLowerCase().endsWith(ext)
-    );
-    const isDir = !isVideo && (cleanHref.endsWith("/") || !/\.[a-z0-9]{2,5}$/i.test(cleanHref));
-    rows.push({ label, href: cleanHref, url, isVideo, isDir });
-  });
-  return rows;
-}
-function isAncestorOrSelf(url, baseUrl) {
-  if (url === baseUrl) return true;
-  try {
-    const target = new URL(url);
-    const base = new URL(baseUrl);
-    if (target.origin !== base.origin) return false;
-    if (!target.pathname.endsWith("/")) return false;
-    return [base.pathname, safeDecode(base.pathname)].some(
-      (basePath) => [target.pathname, safeDecode(target.pathname)].some(
-        (targetPath) => basePath.startsWith(targetPath)
-      )
-    );
-  } catch (error) {
-    return false;
-  }
-}
-function safeDecode(value) {
-  try {
-    return decodeURIComponent(value);
-  } catch (error) {
-    return value;
-  }
 }
 function extractVideoStreamsFromRows(rows, baseUrl, displayTitle) {
   return rows.filter((row) => row.isVideo).map(
@@ -814,8 +850,15 @@ function getStreams(tmdbId, mediaType, season, episode) {
   return __async(this, null, function* () {
     try {
       console.log(`[DhakaFlix] Request: ${mediaType} ${tmdbId}`);
-      const streams = yield extractStreams(tmdbId, mediaType, season, episode);
-      return streams;
+      const streams = yield cached(
+        `streams:${mediaType}:${tmdbId}:${season}:${episode}`,
+        TTL.streams,
+        () => extractStreams(tmdbId, mediaType, season, episode)
+      );
+      const seen = /* @__PURE__ */ new Set();
+      return streams.filter(
+        (stream) => stream.url && !seen.has(stream.url) && seen.add(stream.url)
+      );
     } catch (error) {
       console.error(`[DhakaFlix] Error: ${error.message}`);
       return [];

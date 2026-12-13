@@ -79,8 +79,99 @@ function fetchJson(_0) {
   });
 }
 
-// src/discovery/extractor.js
+// src/_shared/cache.js
+var TTL = {
+  tmdb: 24 * 60 * 60 * 1e3,
+  listing: 10 * 60 * 1e3,
+  streams: 5 * 60 * 1e3
+};
+var store = /* @__PURE__ */ new Map();
+var writes = 0;
+function cached(key, ttlMs, producer) {
+  return __async(this, null, function* () {
+    const now = Date.now();
+    const hit = store.get(key);
+    if (hit && hit.expires > now) return hit.value;
+    const value = yield producer();
+    if (value !== null && value !== void 0) {
+      store.set(key, { value, expires: now + ttlMs });
+      if (++writes % 100 === 0) sweep(now);
+    }
+    return value;
+  });
+}
+function sweep(now) {
+  for (const [key, entry] of store) {
+    if (entry.expires <= now) store.delete(key);
+  }
+}
+
+// src/_shared/listing.js
 var import_cheerio_without_node_native = __toESM(require("cheerio-without-node-native"));
+var VIDEO_EXTENSIONS = [
+  ".mp4",
+  ".mkv",
+  ".avi",
+  ".mov",
+  ".webm",
+  ".flv",
+  ".m4v",
+  ".ts",
+  ".wmv"
+];
+function parseListing(html, baseUrl) {
+  const $ = import_cheerio_without_node_native.default.load(html);
+  const rows = [];
+  $("tr").each((_, el) => {
+    const row = $(el);
+    const linkEl = row.find("a[href]").first();
+    const href = linkEl.attr("href") || row.find("td[data-href]").attr("data-href");
+    if (!href || href === "../") return;
+    if ((linkEl.text() || "").includes("Parent Directory")) return;
+    const cleanHref = href.split("?")[0].split("#")[0];
+    const url = cleanHref.startsWith("http") ? cleanHref : new URL(cleanHref, baseUrl).href;
+    if (isAncestorOrSelf(url, baseUrl)) return;
+    let label;
+    try {
+      label = decodeURIComponent(
+        linkEl.text() || cleanHref.split("/").pop()
+      );
+    } catch (error) {
+      label = linkEl.text() || cleanHref;
+    }
+    const isVideo = VIDEO_EXTENSIONS.some(
+      (ext) => cleanHref.toLowerCase().endsWith(ext)
+    );
+    const isDir = !isVideo && (cleanHref.endsWith("/") || !/\.[a-z0-9]{2,5}$/i.test(cleanHref));
+    rows.push({ label, href: cleanHref, url, isVideo, isDir });
+  });
+  return rows;
+}
+function isAncestorOrSelf(url, baseUrl) {
+  if (url === baseUrl) return true;
+  try {
+    const target = new URL(url);
+    const base = new URL(baseUrl);
+    if (target.origin !== base.origin) return false;
+    if (!target.pathname.endsWith("/")) return false;
+    return [base.pathname, safeDecode(base.pathname)].some(
+      (basePath) => [target.pathname, safeDecode(target.pathname)].some(
+        (targetPath) => basePath.startsWith(targetPath)
+      )
+    );
+  } catch (error) {
+    return false;
+  }
+}
+function safeDecode(value) {
+  try {
+    return decodeURIComponent(value);
+  } catch (error) {
+    return value;
+  }
+}
+
+// src/discovery/extractor.js
 var TMDB_API_KEY = "439c478a771f35c05022f9feabcca01c";
 var MAX_TITLE_VARIANTS = 20;
 var MOVIE_CATEGORY_URLS = {
@@ -100,17 +191,6 @@ var TV_CATEGORY_URLS = {
   Awards: "http://cdn2.discoveryftp.net/Awards%20Tv%20Shows/",
   Documentary: "http://cdn2.discoveryftp.net/Documentry/"
 };
-var VIDEO_EXTENSIONS = [
-  ".mp4",
-  ".mkv",
-  ".avi",
-  ".mov",
-  ".webm",
-  ".flv",
-  ".m4v",
-  ".ts",
-  ".wmv"
-];
 function extractStreams(tmdbId, mediaType = "movie", season, episode) {
   return __async(this, null, function* () {
     const sNum = season !== void 0 ? season : 1;
@@ -121,29 +201,31 @@ function extractStreams(tmdbId, mediaType = "movie", season, episode) {
     }
     if (mediaType === "tv") {
       return extractTvStreams(tmdbInfo, sNum, eNum);
-    } else {
-      return extractMovieStreams(tmdbInfo);
     }
+    return extractMovieStreams(tmdbInfo);
   });
 }
 function getTmdbInfo(tmdbId, mediaType = "movie", season, episode) {
   return __async(this, null, function* () {
-    try {
-      const raw = String(tmdbId || "").trim();
-      const data = isImdbId(raw) ? yield resolveByImdb(raw, mediaType) : yield fetchJson(
-        `https://api.themoviedb.org/3/${mediaType}/${raw}?api_key=${TMDB_API_KEY}`
-      );
-      if (!data) return null;
-      return {
-        title: data.title || data.name || "",
-        altTitles: yield getAlternativeTitles(data.id, mediaType),
-        year: (data.release_date || data.first_air_date || data.air_date || "").split("-")[0],
-        originalLanguage: data.original_language || "",
-        overview: data.overview || ""
-      };
-    } catch (error) {
-      return null;
-    }
+    const raw = String(tmdbId || "").trim();
+    if (!raw) return null;
+    return cached(`tmdb:${mediaType}:${raw}`, TTL.tmdb, () => __async(null, null, function* () {
+      try {
+        const data = isImdbId(raw) ? yield resolveByImdb(raw, mediaType) : yield fetchJson(
+          `https://api.themoviedb.org/3/${mediaType}/${raw}?api_key=${TMDB_API_KEY}`
+        );
+        if (!data) return null;
+        return {
+          title: data.title || data.name || "",
+          altTitles: yield getAlternativeTitles(data.id, mediaType),
+          year: (data.release_date || data.first_air_date || data.air_date || "").split("-")[0],
+          originalLanguage: data.original_language || "",
+          overview: data.overview || ""
+        };
+      } catch (error) {
+        return null;
+      }
+    }));
   });
 }
 function isImdbId(id) {
@@ -173,243 +255,252 @@ function getAlternativeTitles(id, mediaType) {
     }
   });
 }
-function getKeywordSets(tmdbInfo) {
+function buildTitleVariants(primary, alternatives) {
   const seen = /* @__PURE__ */ new Set();
-  const sets = [];
-  for (const title of [tmdbInfo.title, ...tmdbInfo.altTitles || []]) {
+  const variants = [];
+  for (const title of [primary, ...alternatives || []]) {
     const clean = String(title || "").trim();
     if (!clean) continue;
     const key = clean.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
-    const words = getKeywords(clean);
-    if (words.length) sets.push(words);
-    if (sets.length >= MAX_TITLE_VARIANTS) break;
+    variants.push(clean);
+    if (variants.length >= MAX_TITLE_VARIANTS) break;
   }
-  return sets;
+  return variants;
+}
+function buildContext(kind, tmdbInfo, extra = {}) {
+  const titles = buildTitleVariants(tmdbInfo.title, tmdbInfo.altTitles);
+  return __spreadValues({
+    kind,
+    title: tmdbInfo.title,
+    titles,
+    keywordSets: titles.map(getKeywords).filter((words) => words.length),
+    keywords: getKeywords(tmdbInfo.title),
+    year: parseInt(tmdbInfo.year, 10) || null
+  }, extra);
 }
 function extractMovieStreams(tmdbInfo) {
   return __async(this, null, function* () {
-    const titleKeywords = getKeywordSets(tmdbInfo);
-    let targetYear = parseInt(tmdbInfo.year, 10);
-    if (isNaN(targetYear) || targetYear <= 2e3) {
-      targetYear = "2000";
+    const ctx = buildContext("movie", tmdbInfo);
+    let targetYear = ctx.year;
+    if (!targetYear || targetYear <= 2e3) {
+      targetYear = 2e3;
     }
     const searchOrder = getMovieCategorySearchOrder(tmdbInfo.originalLanguage);
-    const allStreams = [];
     for (const category of searchOrder) {
       const baseUrl = MOVIE_CATEGORY_URLS[category];
       if (!baseUrl) continue;
-      const directoryUrl = `${baseUrl}${targetYear}/`;
-      let html;
-      try {
-        html = yield fetchText(directoryUrl);
-      } catch (e) {
-        continue;
-      }
-      const folderPath = findMatchingFolder(html, titleKeywords);
-      if (folderPath) {
-        const folderUrl = folderPath.startsWith("http") ? folderPath : new URL(folderPath, directoryUrl).href;
-        let folderHtml;
-        try {
-          folderHtml = yield fetchText(folderUrl);
-        } catch (e) {
-          continue;
-        }
-        const streams = extractVideoStreams(
-          folderHtml,
-          folderUrl,
-          tmdbInfo.title
-        );
-        allStreams.push(...streams);
-      }
+      const dirRows = yield fetchRows(`${baseUrl}${targetYear}/`);
+      if (!dirRows) continue;
+      const folder = pickFolder(dirRows, ctx);
+      if (!folder) continue;
+      const folderRows = yield fetchRows(folder.url);
+      if (!folderRows) continue;
+      const streams = folderRows.filter((row) => row.isVideo).map(
+        (row) => buildStreamObject(row.label, row.url, tmdbInfo.title)
+      );
+      if (streams.length) return streams;
     }
-    return allStreams;
+    return [];
   });
 }
 function extractTvStreams(tmdbInfo, seasonNum, episodeNum) {
   return __async(this, null, function* () {
-    const titleKeywords = getKeywordSets(tmdbInfo);
-    const searchOrder = getTvCategorySearchOrder(tmdbInfo.originalLanguage);
-    const allStreams = [];
     const sPad = String(seasonNum).padStart(2, "0");
     const ePad = String(episodeNum).padStart(2, "0");
-    const episodeLabel = `S${sPad}E${ePad}`;
+    const ctx = buildContext("tv", tmdbInfo, {
+      season: seasonNum,
+      episode: episodeNum,
+      episodeLabel: `S${sPad}E${ePad}`
+    });
+    const searchOrder = getTvCategorySearchOrder(tmdbInfo.originalLanguage);
     for (const category of searchOrder) {
       const categoryUrl = TV_CATEGORY_URLS[category];
       if (!categoryUrl) continue;
-      let html;
-      try {
-        html = yield fetchText(categoryUrl);
-      } catch (e) {
-        continue;
+      const categoryRows = yield fetchRows(categoryUrl);
+      if (!categoryRows) continue;
+      const show = pickFolder(categoryRows, ctx);
+      if (!show) continue;
+      const showRows = yield fetchRows(show.url);
+      if (!showRows) continue;
+      const seasonRow = findSeasonRow(showRows, ctx.season);
+      let targetRows = showRows;
+      if (seasonRow) {
+        const seasonRows = yield fetchRows(seasonRow.url);
+        if (seasonRows) targetRows = seasonRows;
       }
-      const showFolderPath = findMatchingFolder(html, titleKeywords);
-      if (!showFolderPath) continue;
-      const showFolderUrl = showFolderPath.startsWith("http") ? showFolderPath : new URL(showFolderPath, categoryUrl).href;
-      let showHtml;
-      try {
-        showHtml = yield fetchText(showFolderUrl);
-      } catch (e) {
-        continue;
-      }
-      const seasonFolderPath = findSeasonFolder(showHtml, seasonNum);
-      let targetMediaUrl = showFolderUrl;
-      let targetMediaHtml = showHtml;
-      if (seasonFolderPath) {
-        targetMediaUrl = seasonFolderPath.startsWith("http") ? seasonFolderPath : new URL(seasonFolderPath, showFolderUrl).href;
-        try {
-          targetMediaHtml = yield fetchText(targetMediaUrl);
-        } catch (e) {
-          continue;
-        }
-      }
-      const streams = extractEpisodeStreams(
-        targetMediaHtml,
-        targetMediaUrl,
-        seasonNum,
-        episodeNum,
-        tmdbInfo.title,
-        episodeLabel
-      );
-      if (streams.length > 0) {
-        allStreams.push(...streams);
-      }
+      const streams = extractEpisodeStreams(targetRows, ctx);
+      if (streams.length) return streams;
     }
-    return allStreams;
+    return [];
   });
 }
-function findSeasonFolder(html, seasonNum) {
-  const $ = import_cheerio_without_node_native.default.load(html);
+function findSeasonRow(rows, seasonNum) {
   const targetSeason = parseInt(seasonNum, 10);
   if (isNaN(targetSeason)) return null;
-  let matchedPath = null;
-  $("tr").each((_, el) => {
-    const row = $(el);
-    const linkEl = row.find("a[href]").first();
-    const href = linkEl.attr("href") || row.find("td[data-href]").attr("data-href");
-    if (!href || href.includes("Parent Directory") || href === "../") return;
-    const folderText = decodeURIComponent(linkEl.text() || href).toLowerCase().trim();
-    const seasonRegex = new RegExp(
-      `season[\\s._-]*0*${targetSeason}\\b|\\bs0*${targetSeason}\\b`,
-      "i"
-    );
-    if (seasonRegex.test(folderText)) {
-      matchedPath = href;
-      return false;
-    }
-  });
-  return matchedPath;
+  const seasonRegex = new RegExp(
+    `season[\\s._-]*0*${targetSeason}\\b|\\bs0*${targetSeason}\\b`,
+    "i"
+  );
+  return rows.find((row) => seasonRegex.test(row.label)) || null;
 }
-function extractEpisodeStreams(html, baseUrl, seasonNum, episodeNum, displayTitle, episodeLabel = "") {
-  const $ = import_cheerio_without_node_native.default.load(html);
-  const targetSeason = parseInt(seasonNum, 10);
-  const targetEpisode = parseInt(episodeNum, 10);
-  const videoFiles = [];
-  $("tr").each((_, el) => {
-    const row = $(el);
-    const linkEl = row.find("a[href]").first();
-    let href = linkEl.attr("href") || row.find("td[data-href]").attr("data-href");
-    if (!href) return;
-    const cleanHref = href.split("?")[0].split("#")[0];
-    const isVideo = VIDEO_EXTENSIONS.some(
-      (ext) => cleanHref.toLowerCase().endsWith(ext)
-    );
-    if (!isVideo) return;
-    const videoUrl = cleanHref.startsWith("http") ? cleanHref : new URL(cleanHref, baseUrl).href;
-    const rawFileName = decodeURIComponent(
-      linkEl.text() || cleanHref.split("/").pop()
-    );
-    videoFiles.push({
-      fileName: rawFileName,
-      url: videoUrl
-    });
+function fetchRows(url) {
+  return __async(this, null, function* () {
+    return cached(`rows:${url}`, TTL.listing, () => __async(null, null, function* () {
+      try {
+        return parseListing(yield fetchText(url), url);
+      } catch (error) {
+        return null;
+      }
+    }));
   });
+}
+function pickFolder(rows, ctx) {
+  let best = null;
+  let bestScore = 0;
+  for (const row of rows) {
+    if (row.isVideo || !row.isDir) continue;
+    const score = scoreFolder(row, ctx);
+    if (score > bestScore) {
+      bestScore = score;
+      best = row;
+    }
+  }
+  return best;
+}
+function scoreFolder(row, ctx) {
+  const haystacks = textVariants(row);
+  const sets = ctx.keywordSets && ctx.keywordSets.length ? ctx.keywordSets : [ctx.keywords];
+  if (!sets.length) return -1;
+  const matched = sets.some(
+    (words) => words.every(
+      (word) => haystacks.some(
+        (text) => new RegExp(`\\b${word}\\b`, "i").test(text)
+      )
+    )
+  );
+  if (!matched) return -1;
+  if (ctx.year) {
+    const years = extractYears(`${row.label} ${row.href}`);
+    if (years.length) {
+      const min = Math.min(...years);
+      const max = Math.max(...years);
+      const hit = years.includes(ctx.year) || years.length > 1 && ctx.year > min && ctx.year < max;
+      if (!hit && ctx.kind === "tv") return -1;
+    }
+  }
+  const base = normalizeText(row.label);
+  let score = 30;
+  for (const variant of ctx.titles) {
+    const nv = normalizeText(variant);
+    if (!nv) continue;
+    if (base === nv) score = Math.max(score, 100);
+    else if (base.startsWith(nv + " ") || nv.startsWith(base + " ")) {
+      score = Math.max(score, 60);
+    }
+  }
+  return score;
+}
+function normalizeText(text) {
+  return String(text || "").toLowerCase().replace(/\([^)]*\)/g, " ").replace(/[^a-z0-9]+/g, " ").trim().replace(/\s+/g, " ");
+}
+function extractYears(text) {
+  return [...String(text).matchAll(/(19|20)\d{2}/g)].map(
+    (m) => parseInt(m[0], 10)
+  );
+}
+function textVariants(row) {
+  const raw = `${row.href.toLowerCase()} ${row.label.toLowerCase()}`;
+  return [
+    raw,
+    raw.replace(/[^a-z0-9 ]/g, ""),
+    raw.replace(/['"’‘“”:]/g, "").replace(/[^a-z0-9]+/g, " ")
+  ];
+}
+var EPISODE_NOISE = [
+  /\[[^\]]*\]/g,
+  /\([^)]*\)/g,
+  /\b\d{3,4}p\b/gi,
+  /\b\d+\.\d+\b/g,
+  /\b(?:x265|x264|h265|h264|hevc|avc|aac|ac3|eac3|ddp\d*|dd\d*|dts|atmos|remux|bluray|brrip|bdrip|web-?dl|webrip|hdrip|hdtv|dsnp|hmax|nf|amzn|esub|esubs|dual|multi|hdhub|msmod)\b/gi
+];
+function denoiseFileName(name) {
+  return EPISODE_NOISE.reduce(
+    (text, pattern) => text.replace(pattern, " "),
+    name
+  );
+}
+function extractEpisodeStreams(rows, ctx) {
+  const targetSeason = parseInt(ctx.season, 10);
+  const targetEpisode = parseInt(ctx.episode, 10);
+  const videoFiles = rows.filter((row) => row.isVideo).map((row) => ({
+    fileName: row.label,
+    url: row.url
+  }));
   videoFiles.sort(
     (a, b) => a.fileName.localeCompare(b.fileName, void 0, {
       numeric: true,
       sensitivity: "base"
     })
   );
-  const matchingStreams = [];
-  videoFiles.forEach((file, index) => {
-    const name = file.fileName;
-    let isMatch = false;
-    const sRegex = new RegExp(
-      `s0*${targetSeason}[\\s._-]*e0*${targetEpisode}\\b`,
-      "i"
+  if (isNaN(targetSeason) && isNaN(targetEpisode)) {
+    return videoFiles.map(
+      (file) => buildStreamObject(file.fileName, file.url, ctx.title)
     );
-    const eRegex = new RegExp(
-      `\\b(e|ep|episode)[\\s._-]*0*${targetEpisode}\\b`,
-      "i"
+  }
+  const strongMatches = [];
+  const softMatches = [];
+  const sRegex = new RegExp(
+    `s0*${targetSeason}[\\s._-]*e0*${targetEpisode}\\b`,
+    "i"
+  );
+  const xRegex = new RegExp(`\\b${targetSeason}x0*${targetEpisode}\\b`, "i");
+  const eRegex = new RegExp(
+    `\\b(e|ep|episode)[\\s._-]*0*${targetEpisode}\\b`,
+    "i"
+  );
+  const absoluteNum = targetSeason * 100 + targetEpisode;
+  const absRegex = new RegExp(`\\b0*${absoluteNum}\\b`, "i");
+  const bareRegex = new RegExp(
+    `(^|[\\s._-])0*${targetEpisode}(?=[\\s._-]|$)`
+  );
+  for (const file of videoFiles) {
+    const clean = denoiseFileName(file.fileName);
+    if (sRegex.test(clean) || xRegex.test(clean) || eRegex.test(clean)) {
+      strongMatches.push(file);
+    } else if (absRegex.test(clean) || bareRegex.test(clean)) {
+      softMatches.push(file);
+    }
+  }
+  const matched = strongMatches.length ? strongMatches : softMatches;
+  if (matched.length) {
+    return matched.map(
+      (file) => buildStreamObject(file.fileName, file.url, episodeTitle(ctx))
     );
-    const absoluteNum = targetSeason * 100 + targetEpisode;
-    const absRegex = new RegExp(`\\b0*${absoluteNum}\\b`, "i");
-    if (sRegex.test(name) || eRegex.test(name) || absRegex.test(name)) {
-      isMatch = true;
-    } else if (isNaN(targetSeason) && isNaN(targetEpisode)) {
-      isMatch = true;
-    } else if (videoFiles.length > 1 && index + 1 === targetEpisode) {
-      isMatch = true;
-    }
-    if (isMatch) {
-      const formattedShowTitle = episodeLabel ? `${displayTitle} ${episodeLabel}` : displayTitle;
-      matchingStreams.push(
-        buildStreamObject(file.fileName, file.url, formattedShowTitle)
-      );
-    }
-  });
-  return matchingStreams;
+  }
+  if (videoFiles.length > 1 && videoFiles[targetEpisode - 1]) {
+    const file = videoFiles[targetEpisode - 1];
+    return [
+      buildStreamObject(file.fileName, file.url, episodeTitle(ctx))
+    ];
+  }
+  if (videoFiles.length === 1) {
+    return [
+      buildStreamObject(
+        videoFiles[0].fileName,
+        videoFiles[0].url,
+        ctx.title
+      )
+    ];
+  }
+  return [];
+}
+function episodeTitle(ctx) {
+  return ctx.episodeLabel ? `${ctx.title} ${ctx.episodeLabel}` : ctx.title;
 }
 function getKeywords(title) {
   return title.toLowerCase().replace(/[^a-z0-9\s]/g, "").split(/\s+/).filter(Boolean);
-}
-function findMatchingFolder(html, keywordSets) {
-  if (!keywordSets || !keywordSets.length) return null;
-  const $ = import_cheerio_without_node_native.default.load(html);
-  const sets = Array.isArray(keywordSets[0]) ? keywordSets : [keywordSets];
-  let matchedPath = null;
-  $("tr").each((_, el) => {
-    const row = $(el);
-    const linkEl = row.find("a[href]").first();
-    const href = linkEl.attr("href") || row.find("td[data-href]").attr("data-href");
-    if (!href || href.includes("Parent Directory") || href === "../") return;
-    const decodedHref = decodeURIComponent(href).toLowerCase();
-    const linkText = linkEl.text().toLowerCase();
-    const fullContent = `${decodedHref} ${linkText}`;
-    const matchesAll = sets.some(
-      (words) => words.every((word) => {
-        const regex = new RegExp(`\\b${word}\\b`, "i");
-        return regex.test(fullContent);
-      })
-    );
-    if (matchesAll) {
-      matchedPath = href;
-      return false;
-    }
-  });
-  return matchedPath;
-}
-function extractVideoStreams(html, baseUrl, displayTitle) {
-  const $ = import_cheerio_without_node_native.default.load(html);
-  const results = [];
-  $("tr").each((_, el) => {
-    const row = $(el);
-    const linkEl = row.find("a[href]").first();
-    let href = linkEl.attr("href") || row.find("td[data-href]").attr("data-href");
-    if (!href) return;
-    const cleanHref = href.split("?")[0].split("#")[0];
-    const isVideo = VIDEO_EXTENSIONS.some(
-      (ext) => cleanHref.toLowerCase().endsWith(ext)
-    );
-    if (!isVideo) return;
-    const videoUrl = cleanHref.startsWith("http") ? cleanHref : new URL(cleanHref, baseUrl).href;
-    const rawFileName = decodeURIComponent(
-      linkEl.text() || cleanHref.split("/").pop()
-    );
-    results.push(buildStreamObject(rawFileName, videoUrl, displayTitle));
-  });
-  return results;
 }
 function buildStreamObject(rawFileName, videoUrl, displayTitle = "") {
   let quality = "480p";
@@ -481,11 +572,18 @@ function getTvCategorySearchOrder(originalLang) {
 function getStreams(tmdbId, mediaType, season, episode) {
   return __async(this, null, function* () {
     try {
-      console.log(`[Template] Request: ${mediaType} ${tmdbId}`);
-      const streams = yield extractStreams(tmdbId, mediaType, season, episode);
-      return streams;
+      console.log(`[Discovery] Request: ${mediaType} ${tmdbId}`);
+      const streams = yield cached(
+        `streams:${mediaType}:${tmdbId}:${season}:${episode}`,
+        TTL.streams,
+        () => extractStreams(tmdbId, mediaType, season, episode)
+      );
+      const seen = /* @__PURE__ */ new Set();
+      return streams.filter(
+        (stream) => stream.url && !seen.has(stream.url) && seen.add(stream.url)
+      );
     } catch (error) {
-      console.error(`[Template] Error: ${error.message}`);
+      console.error(`[Discovery] Error: ${error.message}`);
       return [];
     }
   });

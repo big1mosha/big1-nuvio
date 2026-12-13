@@ -471,16 +471,17 @@ function buildStreamObject({
   const quality = qualityFrom(rawFileName);
   const language = parseLanguage(rawFileName);
   const sizeLabel = normalizeSize(size);
+  const label = streamTitle({
+    provider,
+    quality,
+    fileName: rawFileName,
+    language,
+    size: sizeLabel,
+    fallback: title
+  });
   return {
-    name: provider,
-    title: streamTitle({
-      provider,
-      quality,
-      fileName: rawFileName,
-      language,
-      size: sizeLabel,
-      fallback: title
-    }),
+    name: label,
+    title: label,
     description: fileDescription(rawFileName, runtime),
     url,
     quality,

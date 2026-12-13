@@ -433,15 +433,16 @@ function extractMovieStreams(info) {
       const fileName = decodeName((item.file_path || url).split("/").pop());
       const quality = qualityFrom(item.file_path || url);
       const language = parseLanguage(fileName);
+      const label = streamTitle({
+        provider: "CTGHall",
+        quality,
+        fileName,
+        language,
+        fallback: `${info.title} \u2022 ${quality}`
+      });
       streams.push({
-        name: "CTGHall",
-        title: streamTitle({
-          provider: "CTGHall",
-          quality,
-          fileName,
-          language,
-          fallback: `${info.title} \u2022 ${quality}`
-        }),
+        name: label,
+        title: label,
         description: fileDescription(fileName, info.runtime),
         url,
         quality,
@@ -479,16 +480,17 @@ function extractTvStreams(info, seasonNum, episodeNum) {
     const language = parseLanguage(fileName);
     const sPad = String(seasonNum).padStart(2, "0");
     const ePad = String(episodeNum).padStart(2, "0");
+    const label = streamTitle({
+      provider: "CTGHall",
+      quality,
+      fileName,
+      language,
+      fallback: `${info.title} S${sPad}E${ePad} \u2022 ${quality}`
+    });
     return [
       {
-        name: "CTGHall",
-        title: streamTitle({
-          provider: "CTGHall",
-          quality,
-          fileName,
-          language,
-          fallback: `${info.title} S${sPad}E${ePad} \u2022 ${quality}`
-        }),
+        name: label,
+        title: label,
         description: fileDescription(fileName, info.runtime),
         url,
         quality,

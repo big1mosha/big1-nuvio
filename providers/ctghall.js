@@ -1,0 +1,307 @@
+var __defProp = Object.defineProperty;
+var __getOwnPropSymbols = Object.getOwnPropertySymbols;
+var __hasOwnProp = Object.prototype.hasOwnProperty;
+var __propIsEnum = Object.prototype.propertyIsEnumerable;
+var __defNormalProp = (obj, key, value) => key in obj ? __defProp(obj, key, { enumerable: true, configurable: true, writable: true, value }) : obj[key] = value;
+var __spreadValues = (a, b) => {
+  for (var prop in b || (b = {}))
+    if (__hasOwnProp.call(b, prop))
+      __defNormalProp(a, prop, b[prop]);
+  if (__getOwnPropSymbols)
+    for (var prop of __getOwnPropSymbols(b)) {
+      if (__propIsEnum.call(b, prop))
+        __defNormalProp(a, prop, b[prop]);
+    }
+  return a;
+};
+var __async = (__this, __arguments, generator) => {
+  return new Promise((resolve, reject) => {
+    var fulfilled = (value) => {
+      try {
+        step(generator.next(value));
+      } catch (e) {
+        reject(e);
+      }
+    };
+    var rejected = (value) => {
+      try {
+        step(generator.throw(value));
+      } catch (e) {
+        reject(e);
+      }
+    };
+    var step = (x) => x.done ? resolve(x.value) : Promise.resolve(x.value).then(fulfilled, rejected);
+    step((generator = generator.apply(__this, __arguments)).next());
+  });
+};
+
+// src/ctghall/http.js
+var HEADERS = {
+  "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0.0.0 Safari/537.36"
+};
+function fetchJson(_0) {
+  return __async(this, arguments, function* (url, options = {}) {
+    const response = yield fetch(url, __spreadValues({
+      headers: __spreadValues(__spreadValues({}, HEADERS), options.headers)
+    }, options));
+    if (!response.ok) {
+      throw new Error(`HTTP error ${response.status} for ${url}`);
+    }
+    return yield response.json();
+  });
+}
+
+// src/_shared/cache.js
+var TTL = {
+  tmdb: 24 * 60 * 60 * 1e3,
+  listing: 10 * 60 * 1e3,
+  streams: 5 * 60 * 1e3
+};
+var store = /* @__PURE__ */ new Map();
+var writes = 0;
+function cached(key, ttlMs, producer) {
+  return __async(this, null, function* () {
+    const now = Date.now();
+    const hit = store.get(key);
+    if (hit && hit.expires > now) return hit.value;
+    const value = yield producer();
+    if (value !== null && value !== void 0) {
+      store.set(key, { value, expires: now + ttlMs });
+      if (++writes % 100 === 0) sweep(now);
+    }
+    return value;
+  });
+}
+function sweep(now) {
+  for (const [key, entry] of store) {
+    if (entry.expires <= now) store.delete(key);
+  }
+}
+
+// src/ctghall/extractor.js
+var API = "https://ctghall.com/api";
+var TMDB_API_KEY = "439c478a771f35c05022f9feabcca01c";
+var MAX_SEARCHES = 8;
+var MAX_MOVIE_STREAMS = 6;
+function extractStreams(tmdbId, mediaType = "movie", season, episode) {
+  return __async(this, null, function* () {
+    const tmdbInfo = yield getTmdbInfo(tmdbId, mediaType);
+    if (!tmdbInfo || !tmdbInfo.title) return [];
+    if (mediaType === "tv") {
+      return extractTvStreams(
+        tmdbInfo,
+        season !== void 0 ? season : 1,
+        episode !== void 0 ? episode : 1
+      );
+    }
+    return extractMovieStreams(tmdbInfo);
+  });
+}
+function getTmdbInfo(tmdbId, mediaType) {
+  return __async(this, null, function* () {
+    const raw = String(tmdbId || "").trim();
+    if (!raw) return null;
+    return cached(`tmdb:${mediaType}:${raw}`, TTL.tmdb, () => __async(null, null, function* () {
+      try {
+        const data = isImdbId(raw) ? yield resolveByImdb(raw, mediaType) : yield fetchJson(
+          `https://api.themoviedb.org/3/${mediaType}/${raw}?api_key=${TMDB_API_KEY}`
+        );
+        if (!data) return null;
+        return {
+          tmdbId: data.id,
+          title: data.title || data.name || "",
+          altTitles: yield getAlternativeTitles(data.id, mediaType),
+          year: (data.release_date || data.first_air_date || "").split(
+            "-"
+          )[0]
+        };
+      } catch (error) {
+        return null;
+      }
+    }));
+  });
+}
+function isImdbId(id) {
+  return /^tt\d+/i.test(id);
+}
+function resolveByImdb(imdbId, mediaType) {
+  return __async(this, null, function* () {
+    const found = yield fetchJson(
+      `https://api.themoviedb.org/3/find/${imdbId}?api_key=${TMDB_API_KEY}&external_source=imdb_id`
+    );
+    const primary = mediaType === "tv" ? found.tv_results : found.movie_results;
+    const secondary = mediaType === "tv" ? found.movie_results : found.tv_results;
+    return primary && primary[0] || secondary && secondary[0] || null;
+  });
+}
+function getAlternativeTitles(id, mediaType) {
+  return __async(this, null, function* () {
+    if (!id) return [];
+    try {
+      const data = yield fetchJson(
+        `https://api.themoviedb.org/3/${mediaType}/${id}/alternative_titles?api_key=${TMDB_API_KEY}`
+      );
+      const list = data.titles || data.results || [];
+      return list.map((entry) => entry.title || entry.name || "").filter(Boolean).slice(0, MAX_SEARCHES);
+    } catch (error) {
+      return [];
+    }
+  });
+}
+function searchItems(kind, query) {
+  return __async(this, null, function* () {
+    return cached(`ctg:search:${kind}:${query}`, TTL.listing, () => __async(null, null, function* () {
+      try {
+        const data = yield fetchJson(
+          `${API}/search?search=${encodeURIComponent(query)}&type=${kind}`
+        );
+        return Array.isArray(data) ? data : [];
+      } catch (error) {
+        return [];
+      }
+    }));
+  });
+}
+function normalize(text) {
+  return String(text || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+}
+function titleVariants(info) {
+  const seen = /* @__PURE__ */ new Set();
+  const variants = [];
+  for (const title of [info.title, ...info.altTitles || []]) {
+    const clean = String(title || "").trim();
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    variants.push(clean);
+    if (variants.length >= MAX_SEARCHES) break;
+  }
+  return variants;
+}
+function findItems(kind, info) {
+  return __async(this, null, function* () {
+    const variants = titleVariants(info).map(normalize);
+    const byId = /* @__PURE__ */ new Map();
+    const byName = /* @__PURE__ */ new Map();
+    for (const query of titleVariants(info)) {
+      for (const item of yield searchItems(kind, query)) {
+        if (!item || item.id == null) continue;
+        if (info.tmdbId && String(item.tmdb_id) === String(info.tmdbId)) {
+          byId.set(item.id, item);
+        } else if (variants.includes(normalize(item.title)) && (!item.year || !info.year || String(item.year) === info.year)) {
+          byName.set(item.id, item);
+        }
+      }
+      if (byId.size) break;
+    }
+    const found = byId.size ? byId : byName;
+    return [...found.values()];
+  });
+}
+function resolveStreamUrl(type, id) {
+  return __async(this, null, function* () {
+    const apiUrl = `${API}/stream/video/stream?type=${type}&id=${id}`;
+    return cached(`ctg:resolve:${type}:${id}`, TTL.listing, () => __async(null, null, function* () {
+      try {
+        const res = yield fetch(apiUrl, {
+          method: "HEAD",
+          headers: HEADERS,
+          redirect: "manual"
+        });
+        const location = res.headers.get("location");
+        if (location) return absolutize(location);
+        if (res.url && !res.url.includes("/api/")) return res.url;
+      } catch (error) {
+      }
+      return apiUrl;
+    }));
+  });
+}
+function absolutize(location) {
+  if (location.startsWith("//")) return `https:${location}`;
+  if (location.startsWith("/")) return `https://ctghall.com${location}`;
+  return location;
+}
+function qualityFrom(text) {
+  const name = String(text || "");
+  if (/2160p|\b4k\b/i.test(name)) return "2160p";
+  if (/1080p/i.test(name)) return "1080p";
+  if (/720p/i.test(name)) return "720p";
+  if (/480p/i.test(name)) return "480p";
+  return "HD";
+}
+function extractMovieStreams(info) {
+  return __async(this, null, function* () {
+    const items = yield findItems("movie", info);
+    const streams = [];
+    for (const item of items.slice(0, MAX_MOVIE_STREAMS)) {
+      const url = yield resolveStreamUrl("movies", item.id);
+      const quality = qualityFrom(item.file_path || url);
+      streams.push({
+        name: "CTGHall",
+        title: `${info.title} \u2022 ${quality}`,
+        url,
+        quality,
+        headers: HEADERS
+      });
+    }
+    return streams;
+  });
+}
+function extractTvStreams(info, seasonNum, episodeNum) {
+  return __async(this, null, function* () {
+    const items = yield findItems("tv", info);
+    const show = items[0];
+    if (!show) return [];
+    const data = yield cached(`ctg:show:${show.id}`, TTL.listing, () => __async(null, null, function* () {
+      try {
+        return yield fetchJson(
+          `${API}/tv-shows/${show.id}?fields=episodes&episode_fields=id,name,season_number,episode_number`
+        );
+      } catch (error) {
+        return null;
+      }
+    }));
+    const episodes = data && data.episodes || [];
+    const ep = episodes.find(
+      (e) => Number(e.season_number) === Number(seasonNum) && Number(e.episode_number) === Number(episodeNum)
+    );
+    if (!ep) return [];
+    const url = yield resolveStreamUrl("tv_shows", ep.id);
+    const quality = qualityFrom(url);
+    const sPad = String(seasonNum).padStart(2, "0");
+    const ePad = String(episodeNum).padStart(2, "0");
+    return [
+      {
+        name: "CTGHall",
+        title: `${info.title} S${sPad}E${ePad} \u2022 ${quality}`,
+        url,
+        quality,
+        headers: HEADERS
+      }
+    ];
+  });
+}
+
+// src/ctghall/index.js
+function getStreams(tmdbId, mediaType, season, episode) {
+  return __async(this, null, function* () {
+    try {
+      console.log(`[CTGHall] Request: ${mediaType} ${tmdbId}`);
+      const streams = yield cached(
+        `streams:${mediaType}:${tmdbId}:${season}:${episode}`,
+        TTL.streams,
+        () => extractStreams(tmdbId, mediaType, season, episode)
+      );
+      const seen = /* @__PURE__ */ new Set();
+      return streams.filter(
+        (stream) => stream.url && !seen.has(stream.url) && seen.add(stream.url)
+      );
+    } catch (error) {
+      console.error(`[CTGHall] Error: ${error.message}`);
+      return [];
+    }
+  });
+}
+module.exports = { getStreams };

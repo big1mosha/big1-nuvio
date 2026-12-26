@@ -186,6 +186,9 @@ function extractYears(text) {
     (m) => parseInt(m[0], 10)
   );
 }
+function usableKeywordSet(words) {
+  return Array.isArray(words) && words.length > 0 && words.some((word) => /[a-z]/.test(word) && word.length >= 2);
+}
 function buildStreamObject({
   fileName,
   url,
@@ -630,12 +633,13 @@ function buildTitleVariants(primary, alternatives) {
 }
 function buildContext(kind, tmdbInfo, extra = {}) {
   const titles = buildTitleVariants(tmdbInfo.title, tmdbInfo.altTitles);
+  const primaryKeywords = getKeywords(tmdbInfo.title);
   return __spreadValues({
     kind,
     title: tmdbInfo.title,
     titles,
-    keywordSets: titles.map(getKeywords).filter((words) => words.length),
-    keywords: getKeywords(tmdbInfo.title),
+    keywordSets: titles.map(getKeywords).filter(usableKeywordSet),
+    keywords: usableKeywordSet(primaryKeywords) ? primaryKeywords : [],
     year: parseInt(tmdbInfo.year, 10) || null,
     runtime: tmdbInfo.runtime || null,
     hint: FOREIGN_LANGUAGE_HINTS[tmdbInfo.originalLanguage] || ""
@@ -741,6 +745,12 @@ function findMediaFolder(dirUrl, ctx, state) {
       if (!subRows) return null;
       const hasVideos = subRows.some((row) => row.isVideo);
       if (hasVideos || ctx.kind === "tv") {
+        if (ctx.kind === "movie" && hasVideos) {
+          const files = pickVideoFiles(subRows, ctx);
+          if (files.length) {
+            return { url: match.url, rows: files };
+          }
+        }
         return { url: match.url, rows: subRows };
       }
       const deeper = yield findMediaFolder(match.url, ctx, {
@@ -748,6 +758,10 @@ function findMediaFolder(dirUrl, ctx, state) {
         budget: state.budget
       });
       return deeper || { url: match.url, rows: subRows };
+    }
+    if (ctx.kind === "movie") {
+      const files = pickVideoFiles(rows, ctx);
+      if (files.length) return { url: dirUrl, rows: files };
     }
     const candidates = pickCandidateDirs(rows, ctx);
     for (const candidate of candidates) {
@@ -778,7 +792,8 @@ function textVariants(row) {
   ];
 }
 function matchesTitle(row, ctx) {
-  const sets = ctx.keywordSets && ctx.keywordSets.length ? ctx.keywordSets : [ctx.keywords];
+  const pool = ctx.keywordSets && ctx.keywordSets.length ? ctx.keywordSets : [ctx.keywords];
+  const sets = pool.filter((words) => words.length);
   if (!sets.length) return false;
   const haystacks = textVariants(row);
   return sets.some(
@@ -806,11 +821,30 @@ function pickBestMatch(rows, ctx) {
   const withYear = matches.find((entry) => entry.yearHit);
   return (withYear || matches[0]).row;
 }
+function pickVideoFiles(rows, ctx) {
+  const anyYearRegex = /(19|20)\d{2}/;
+  const yearRegex = ctx.year ? new RegExp(`\\b${ctx.year}\\b`) : null;
+  const matches = [];
+  for (const row of rows) {
+    if (!row.isVideo || !matchesTitle(row, ctx)) continue;
+    const haystacks = textVariants(row);
+    const yearHit = yearRegex ? haystacks.some((t) => yearRegex.test(t)) : false;
+    if (ctx.year && !yearHit && haystacks.some((t) => anyYearRegex.test(t))) {
+      continue;
+    }
+    matches.push({ row, yearHit });
+  }
+  if (!matches.length) return [];
+  if (!yearRegex) return matches.map((entry) => entry.row);
+  const withYear = matches.filter((entry) => entry.yearHit);
+  return (withYear.length ? withYear : matches).map((entry) => entry.row);
+}
 function pickCandidateDirs(rows, ctx) {
   const dirs = rows.filter((row) => !row.isVideo && row.isDir);
   if (!dirs.length) return [];
-  if (ctx.year && looksLikeYearLevel(dirs)) {
-    const widen = ctx.kind === "tv";
+  if (looksLikeYearLevel(dirs)) {
+    const widen = ctx.kind === "tv" || !ctx.year;
+    const year = ctx.year || (/* @__PURE__ */ new Date()).getFullYear();
     const limit = widen ? MAX_TV_YEAR_FOLDERS : MAX_CANDIDATES;
     const keywordHits = dirs.filter(
       (dir) => ctx.keywords.some(
@@ -820,7 +854,7 @@ function pickCandidateDirs(rows, ctx) {
       )
     );
     const seen = /* @__PURE__ */ new Set();
-    return [...keywordHits, ...pickYearFolders(dirs, ctx.year, widen)].filter((dir) => {
+    return [...keywordHits, ...pickYearFolders(dirs, year, widen)].filter((dir) => {
       if (seen.has(dir.url)) return false;
       seen.add(dir.url);
       return true;

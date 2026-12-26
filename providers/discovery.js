@@ -260,6 +260,35 @@ function extractYears(text) {
     (m) => parseInt(m[0], 10)
   );
 }
+function usableKeywordSet(words) {
+  return Array.isArray(words) && words.length > 0 && words.some((word) => /[a-z]/.test(word) && word.length >= 2);
+}
+function isYearBucketLabel(label) {
+  return /^\s*[(\[]?\s*(19|20)\d{2}/.test(String(label || ""));
+}
+function orderYearBuckets(rows, year) {
+  const target = parseInt(year, 10) || null;
+  const parsed = rows.map((row) => {
+    const years = extractYears(row.label);
+    return {
+      row,
+      min: years.length ? Math.min(...years) : 0,
+      max: years.length ? Math.max(...years) : 0
+    };
+  });
+  const distance = (entry) => target ? Math.min(
+    Math.abs(entry.min - target),
+    Math.abs(entry.max - target)
+  ) : 0;
+  parsed.sort((a, b) => {
+    const aHit = target && target >= a.min && target <= a.max ? 0 : 1;
+    const bHit = target && target >= b.min && target <= b.max ? 0 : 1;
+    if (aHit !== bHit) return aHit - bHit;
+    if (!target) return b.max - a.max;
+    return distance(a) - distance(b) || b.max - a.max;
+  });
+  return parsed.map((entry) => entry.row);
+}
 function textVariants(row) {
   const raw = `${row.href.toLowerCase()} ${row.label.toLowerCase()}`;
   return [
@@ -284,12 +313,13 @@ function buildTitleVariants(primary, alternatives) {
 }
 function buildContext(kind, tmdbInfo, extra = {}) {
   const titles = buildTitleVariants(tmdbInfo.title, tmdbInfo.altTitles);
+  const primaryKeywords = getKeywords(tmdbInfo.title);
   return __spreadValues({
     kind,
     title: tmdbInfo.title,
     titles,
-    keywordSets: titles.map(getKeywords).filter((words) => words.length),
-    keywords: getKeywords(tmdbInfo.title),
+    keywordSets: titles.map(getKeywords).filter(usableKeywordSet),
+    keywords: usableKeywordSet(primaryKeywords) ? primaryKeywords : [],
     year: parseInt(tmdbInfo.year, 10) || null,
     runtime: tmdbInfo.runtime || null
   }, extra);
@@ -309,7 +339,8 @@ function pickFolder(rows, ctx) {
 }
 function scoreFolder(row, ctx) {
   const haystacks = textVariants(row);
-  const sets = ctx.keywordSets && ctx.keywordSets.length ? ctx.keywordSets : [ctx.keywords];
+  const pool = ctx.keywordSets && ctx.keywordSets.length ? ctx.keywordSets : [ctx.keywords];
+  const sets = pool.filter((words) => words.length);
   if (!sets.length) return -1;
   const matched = sets.some(
     (words) => words.every(
@@ -724,32 +755,38 @@ function extractStreams(tmdbId, mediaType = "movie", season, episode) {
 function extractMovieStreams(tmdbInfo) {
   return __async(this, null, function* () {
     const ctx = buildContext("movie", tmdbInfo);
-    let targetYear = ctx.year;
-    if (!targetYear || targetYear <= 2e3) {
-      targetYear = 2e3;
-    }
     const searchOrder = getMovieCategorySearchOrder(tmdbInfo.originalLanguage);
     for (const category of searchOrder) {
       const baseUrl = MOVIE_CATEGORY_URLS[category];
       if (!baseUrl) continue;
-      const dirRows = yield fetchRows(`${baseUrl}${targetYear}/`);
-      if (!dirRows) continue;
-      const folder = pickFolder(dirRows, ctx);
-      if (!folder) continue;
-      const folderRows = yield fetchRows(folder.url);
-      if (!folderRows) continue;
-      const streams = folderRows.filter((row) => row.isVideo).map(
-        (row) => buildStreamObject({
-          fileName: row.label,
-          url: row.url,
-          title: tmdbInfo.title,
-          provider: PROVIDER_NAME,
-          headers: HEADERS,
-          size: row.size,
-          runtime: ctx.runtime
-        })
+      const rootRows = yield fetchRows(baseUrl);
+      const buckets = orderYearBuckets(
+        (rootRows || []).filter(
+          (row) => !row.isVideo && row.isDir && isYearBucketLabel(row.label)
+        ),
+        ctx.year
       );
-      if (streams.length) return streams;
+      const urls = buckets.length ? buckets.map((row) => row.url) : [`${baseUrl}${ctx.year || 2e3}/`];
+      for (const bucketUrl of urls) {
+        const dirRows = yield fetchRows(bucketUrl);
+        if (!dirRows) continue;
+        const folder = pickFolder(dirRows, ctx);
+        if (!folder) continue;
+        const folderRows = yield fetchRows(folder.url);
+        if (!folderRows) continue;
+        const streams = folderRows.filter((row) => row.isVideo).map(
+          (row) => buildStreamObject({
+            fileName: row.label,
+            url: row.url,
+            title: tmdbInfo.title,
+            provider: PROVIDER_NAME,
+            headers: HEADERS,
+            size: row.size,
+            runtime: ctx.runtime
+          })
+        );
+        if (streams.length) return streams;
+      }
     }
     return [];
   });
